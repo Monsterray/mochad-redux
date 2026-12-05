@@ -66,6 +66,7 @@
     {"pattern": ".clang-format", "owner": "format-policy", "local_profile": "fast", "ubuntu_profile": "source-fast"},
     {"pattern": ".clang-format-ignore", "owner": "format-policy", "local_profile": "fast", "ubuntu_profile": "source-fast"},
     {"pattern": ".gitignore", "owner": "repository-metadata", "local_profile": "docs", "ubuntu_profile": null},
+    {"pattern": ".gitattributes", "owner": "repository-metadata", "local_profile": "docs", "ubuntu_profile": "source-fast"},
     {"pattern": "Makefile.am", "owner": "build-system", "local_profile": "full", "ubuntu_profile": "source-full", "source_archive": true, "staged_install": true},
     {"pattern": "configure.ac", "owner": "build-system", "local_profile": "full", "ubuntu_profile": "source-full", "source_archive": true, "staged_install": true},
     {"pattern": "autogen.sh", "owner": "build-system", "local_profile": "full", "ubuntu_profile": "source-full", "source_archive": true},
