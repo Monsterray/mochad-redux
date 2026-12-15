@@ -588,7 +588,7 @@ static int add_client(int fd) {
             Clientsocks[i].events = POLLIN;
             Clientsocks[i].revents = 0;
             Clientids[i] = next_client_id();
-            Clientactivity[i] = (mochad_client_activity){monotonic_ms(), 0};
+            Clientactivity[i] = (mochad_client_activity){monotonic_ms(), 0, 0};
             cm15a_encode_state_init(&Clientstates[i]);
             client_output_init(&Clientoutputs[i]);
             NClients++;
@@ -619,7 +619,7 @@ static int add_xmlclient(int fd) {
             Clientxmlsocks[i].events = POLLIN;
             Clientxmlsocks[i].revents = 0;
             Clientxmlids[i] = next_client_id();
-            Clientxmlactivity[i] = (mochad_client_activity){monotonic_ms(), 0};
+            Clientxmlactivity[i] = (mochad_client_activity){monotonic_ms(), 0, 0};
             cm15a_encode_state_init(&Clientxmlstates[i]);
             client_output_init(&Clientxmloutputs[i]);
             NxmlClients++;
@@ -652,7 +652,7 @@ static int add_or20client(int fd) {
             Clientor20socks[i].events = POLLIN;
             Clientor20socks[i].revents = 0;
             Clientor20ids[i] = next_client_id();
-            Clientor20activity[i] = (mochad_client_activity){monotonic_ms(), 0};
+            Clientor20activity[i] = (mochad_client_activity){monotonic_ms(), 0, 0};
             cm15a_encode_state_init(&Clientor20states[i]);
             client_output_init(&Clientor20outputs[i]);
             Nor20Clients++;
@@ -695,7 +695,7 @@ static unsigned int client_id_for_fd(int fd) {
     return 0;
 }
 
-static void record_client_input(int fd, size_t bytes) {
+static void record_client_input(int fd, size_t bytes, int non_diagnostic) {
     int i;
     mochad_client_activity *activity = NULL;
     const char *type = NULL;
@@ -712,13 +712,20 @@ static void record_client_input(int fd, size_t bytes) {
             type = "openremote";
         }
         if (activity != NULL) {
-            if (activity->received_bytes == 0)
+            if (mochad_client_input_needs_announce(activity, non_diagnostic, monotonic_ms())) {
                 syslog(LOG_NOTICE, "[CLIENT] client id=%u active type=%s fd=%d",
                        client_id_for_fd(fd), type, fd);
+                activity->announced = 1;
+            }
             activity->received_bytes += bytes;
             return;
         }
     }
+}
+
+void announce_client_command(int fd) {
+    if (fd >= 0)
+        record_client_input(fd, 0, 1);
 }
 
 static struct client_output_queue *client_output_for_fd(int fd) {
@@ -2353,7 +2360,7 @@ static int mydaemon(void) {
                     del_client(clifd);
                 } else {
                     cm15a_encode_state_t *state;
-                    record_client_input(clifd, (size_t)bytesIn);
+                    record_client_input(clifd, (size_t)bytesIn, 0);
                     dbprintf("Input bytes %d\n", bytesIn);
                     syslog(LOG_DEBUG, "[COMMAND] received client_id=%u fd=%d bytes=%d",
                            client_id_for_fd(clifd), clifd, bytesIn);

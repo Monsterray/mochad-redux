@@ -50,6 +50,7 @@ void mh_sockhexdump(int fd, void *p, size_t len);
 int or20client(int fd);
 
 int del_client(int fd);
+void announce_client_command(int fd);
 
 int mochad_diag_hello(int fd);
 int mochad_diag_capabilities(int fd);
