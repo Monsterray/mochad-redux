@@ -82,6 +82,22 @@ echo "+ encode_rf"
 "$BUILD_DIR/test_encode_rf"
 
 echo
+echo "+ command sockets"
+# Discard unused daemon entry points so no libusb implementation is linked.
+case "$(uname -s)" in
+    Darwin) discard_unused=-Wl,-dead_strip ;;
+    *) discard_unused=-Wl,--gc-sections ;;
+esac
+# The included daemon still defines help() without a parameter list.
+# shellcheck disable=SC2086
+"$CC" $CFLAGS -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -Wno-strict-prototypes \
+    -Itests/support -ffunction-sections -fdata-sections tests/integration/test_command_sockets.c \
+    src/core/global.c src/x10/encode.c src/x10/decode.c src/x10/x10state.c src/x10/mochad_event.c \
+    src/net/socket_io.c src/net/diagnostics.c src/net/transport_evidence.c src/config/config.c \
+    src/usb/usb_recovery.c "$discard_unused" -o "$BUILD_DIR/test_command_sockets" $LDFLAGS
+"$BUILD_DIR/test_command_sockets"
+
+echo
 echo "+ diagnostics"
 # shellcheck disable=SC2086
 "$CC" $CFLAGS tests/unit/test_diagnostics.c src/net/diagnostics.c src/config/config.c \

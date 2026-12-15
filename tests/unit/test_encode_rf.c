@@ -22,7 +22,6 @@ static size_t last_usb_write_len = 0;
 static int usb_write_calls = 0;
 static int usb_write_result = 0;
 static int or20_fd = -2;
-static int del_client_calls = 0;
 static char socket_out[1024];
 
 int _dbprintf(const char *fmt, ...) {
@@ -68,12 +67,6 @@ int sockprintf(int fd, const char *fmt, ...) {
 }
 
 int or20client(int fd) { return fd == or20_fd; }
-
-int del_client(int fd) {
-    (void)fd;
-    del_client_calls++;
-    return 0;
-}
 
 void hexdump(void *p, size_t len) {
     (void)p;
@@ -267,7 +260,8 @@ static const struct golden_case golden_cases[] = {
     {"pl a1 on", 2, ""},
     {"pl a1 on garbage", 0, "Invalid command: unexpected argument\n\r"},
     {"pl a1 bogus", 0, "Invalid command: invalid function\n\r"},
-    {"pl a1", 0, "Invalid command: invalid function\n\r"},
+    {"pl a1", 1, ""},
+    {"pl a", 0, "Invalid command: invalid function\n\r"},
     {"pl z1 on", 0, "Invalid command: invalid address\n\r"},
     {"pl a1 dim 5", 2, ""},
     {"pl a1 dim", 2, ""},
@@ -372,18 +366,18 @@ static int test_openremote_second_line_not_run(void) {
     cm15a_encode_state_t state;
     unsigned char two_lines[] = "rf a1 on\nrf a2 on\n";
     int before = usb_write_calls;
-    int deletes = del_client_calls;
 
     cancel_pending_x10out();
     cm15a_encode_state_init(&state);
     or20_fd = 7;
     socket_out[0] = '\0';
     cm15a_encode_with_state(7, &state, two_lines, sizeof(two_lines) - 1);
+    cm15a_encode_with_state(7, &state, two_lines, sizeof(two_lines) - 1);
     or20_fd = -2;
     drain_x10_queue();
     if (expect(usb_write_calls - before == 1, "OpenRemote buffered second line must not transmit"))
         return 1;
-    if (expect(del_client_calls - deletes == 1, "OpenRemote client closed exactly once"))
+    if (expect(strcmp(socket_out, "ok\n\r") == 0, "OpenRemote must queue one outcome"))
         return 1;
     if (expect(state.remlen == 0, "closed client state must be cleared"))
         return 1;

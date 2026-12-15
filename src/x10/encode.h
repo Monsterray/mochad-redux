@@ -28,6 +28,7 @@ typedef struct cm15a_encode_state {
     char remainder[80];
     size_t remlen;
     int discarding;
+    int finished;
 } cm15a_encode_state_t;
 
 void cm15a_encode_state_init(cm15a_encode_state_t *state);
