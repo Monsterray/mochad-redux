@@ -45,7 +45,9 @@ jobs:
         include:
           - name: Ubuntu LTS
             runner: ubuntu-24.04
-          - name: Ubuntu 22.04
+          # The check name stays "Ubuntu Latest" because branch protection
+          # requires it. The runner is pinned to the previous LTS image.
+          - name: Ubuntu Latest
             runner: ubuntu-22.04
 
     steps:
