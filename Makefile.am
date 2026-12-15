@@ -34,6 +34,7 @@ mochad_SOURCES = src/core/mochad.c src/core/global.c src/core/global.h \
 		src/core/platform.h \
 		src/config/config.c src/config/config.h src/config/version.h \
 		src/net/diagnostics.c src/net/diagnostics.h \
+		src/net/poll_policy.c src/net/poll_policy.h \
 		src/net/socket_io.c src/net/socket_io.h \
 		src/net/transport_evidence.c src/net/transport_evidence.h \
 		src/usb/usb_endpoint_selection.c src/usb/usb_endpoint_selection.h \
@@ -96,6 +97,7 @@ EXTRA_DIST = packaging/linux/config/mochad.conf.example \
 		tests/unit/test_x10_write.c \
 		tests/unit/test_socket_io.c tests/integration/test_tcp_diagnostics.c 		tests/unit/test_sigpipe.c \
 		tests/unit/test_usb_endpoint_selection.c \
+		tests/unit/test_poll_policy.c \
 		tests/unit/test_usb_recovery.c \
 		tests/test_support_bundle.py \
 		tests/test_native_backup_restore.py \
