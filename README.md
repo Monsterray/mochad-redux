@@ -139,7 +139,21 @@ Default listeners are:
 | XMLSocket | `0.0.0.0:1100` | Legacy NUL-delimited compatibility |
 | OpenRemote | `0.0.0.0:1101` | Legacy OpenRemote compatibility |
 
-Configuration precedence is:
+### Network exposure and limits
+
+By default, all three listeners bind to `0.0.0.0` (all IPv4 interfaces).
+The daemon does not authenticate clients. Anyone who can connect can send
+raw controller bytes with `PT` or clear the daemon's in-memory device and
+sensor state with `ST 0`. Restrict access to trusted clients and keep the
+listeners off the public internet. See [SECURITY.md](SECURITY.md).
+
+- Each listener accepts up to 32 simultaneous clients.
+- The 80-byte line buffer accepts up to 78 command bytes before the delimiter.
+  The parser discards longer lines.
+- Send one command per OpenRemote connection. The daemon closes the
+  connection after the first nonempty command.
+
+### Configuration precedence
 
 1. Compiled defaults.
 2. Optional file from `MOCHAD_CONFIG` or `--config`.
