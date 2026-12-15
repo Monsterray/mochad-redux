@@ -26,7 +26,13 @@ jobs:
             pkg-config \
             python3
 
+      - name: Install pinned formatter
+        run: |
+          sudo apt-get install -y clang-format-18
+
       - name: Run strict and sanitizer validation
+        env:
+          CLANG_FORMAT: clang-format-18
         run: |
           scripts/validate/clang-format.sh
           scripts/validate/shellcheck.sh
@@ -46,7 +52,7 @@ jobs:
 
   debian:
     name: Release Debian Stable
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container: debian:stable-slim
     steps:
       - name: Check out exact source
@@ -74,7 +80,7 @@ jobs:
 
   raspberry-pi-cross:
     name: Release Raspberry Pi Cross Compile
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -97,7 +103,7 @@ jobs:
       - ubuntu-source
       - debian
       - raspberry-pi-cross
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
