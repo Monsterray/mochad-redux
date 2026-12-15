@@ -317,6 +317,8 @@ static void maybe_finish_x10_transmit(void) {
 static void fill_diag_runtime(mochad_diag_runtime *runtime) {
     runtime->uptime_seconds = uptime_seconds();
     runtime->usb_connected = usb_connected();
+    runtime->usb_recovering =
+        UsbRecovery.state != MOCHAD_USB_READY && UsbRecovery.state != MOCHAD_USB_DISCONNECTED;
     runtime->controller = controller_model();
     runtime->endpoints_ready = endpoints_ready();
     runtime->transfers_ready = transfers_ready();
