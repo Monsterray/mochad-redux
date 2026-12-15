@@ -5,7 +5,6 @@
 #define RECOVERY_RETRY_MS 500U
 #define RECOVERY_RETRY_MAX_MS 30000U
 #define RECOVERY_RETRY_COUNT_MAX 1000U
-#define RECOVERY_TRANSFER_ERROR_LIMIT 5U
 #define DETACH_POLL_MS 100
 
 void mochad_usb_recovery_init(mochad_usb_recovery *recovery, uint16_t product, int ready) {
@@ -23,14 +22,17 @@ void mochad_usb_recovery_set_polling(mochad_usb_recovery *recovery, int polling)
 }
 
 int mochad_usb_recovery_transfer_error(mochad_usb_recovery *recovery, uint16_t product) {
-    if (recovery->transfer_errors >= RECOVERY_TRANSFER_ERROR_LIMIT)
+    if (++recovery->transfer_errors >= USB_TRANSFER_ERROR_LIMIT)
         return 0;
-    recovery->transfer_errors++;
     mochad_usb_recovery_removed(recovery, product);
     /* The device did not leave the bus, so no arrival event will follow. */
     if (recovery->state == MOCHAD_USB_DETACHING)
         recovery->arrival_seen = 1;
     return 1;
+}
+
+int mochad_usb_recovery_can_resubmit(const mochad_usb_recovery *recovery, int canceling) {
+    return !canceling && mochad_usb_recovery_ready(recovery);
 }
 
 void mochad_usb_recovery_transfer_ok(mochad_usb_recovery *recovery) {
@@ -59,7 +61,8 @@ void mochad_usb_recovery_removed(mochad_usb_recovery *recovery, uint16_t product
 }
 
 void mochad_usb_recovery_arrived(mochad_usb_recovery *recovery, uint16_t product) {
-    if (product != recovery->expected_product)
+    if (!product_is_cm1x(product) ||
+        (recovery->expected_product && product != recovery->expected_product))
         return;
 
     recovery->arrival_seen = 1;
@@ -96,9 +99,10 @@ void mochad_usb_recovery_detached(mochad_usb_recovery *recovery) {
     }
 }
 
-void mochad_usb_recovery_attach_result(mochad_usb_recovery *recovery, int succeeded,
+void mochad_usb_recovery_attach_result(mochad_usb_recovery *recovery, uint16_t product,
                                        uint64_t now_ms) {
-    if (succeeded) {
+    if (product_is_cm1x(product)) {
+        recovery->expected_product = product;
         recovery->state = MOCHAD_USB_READY;
         recovery->arrival_seen = 1;
         recovery->retry_at_ms = 0;
