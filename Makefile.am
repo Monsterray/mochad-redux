@@ -5,7 +5,10 @@ AM_CPPFLAGS = -I$(top_srcdir)/src/core \
 		-I$(top_srcdir)/src/config \
 		-I$(top_srcdir)/src/net \
 		-I$(top_srcdir)/src/usb \
-		-I$(top_srcdir)/src/x10
+		-I$(top_srcdir)/src/x10 \
+		$(HARDEN_CPPFLAGS)
+AM_CFLAGS = $(HARDEN_CFLAGS)
+AM_LDFLAGS = $(HARDEN_LDFLAGS)
 
 # These files are deliberately installed as inactive templates.  A package
 # installation must never alter the running host; mochad-redux-setup is the
@@ -88,11 +91,17 @@ EXTRA_DIST = packaging/linux/config/mochad.conf.example \
 		scripts/validate/strict-libusb-free-compile.sh \
 		scripts/validate/tcp-diagnostics-smoke-test.sh \
 		scripts/validate/unit-tests.sh \
+		scripts/validate/fuzz-smoke.sh \
+		scripts/validate/hardening-check.sh \
 		scripts/validate/version-consistency.sh \
 		tests/unit/test_config.c tests/unit/test_diagnostics.c \
 		tests/unit/test_transport_evidence.c \
 		tests/golden/test_mochad_event.c \
 		tests/unit/test_encode_rf.c \
+		tests/unit/test_decode.c tests/unit/decode_cases.inc \
+		tests/unit/test_encode_framing.c tests/unit/test_x10state.c \
+		tests/fuzz/fuzz_protocol.c tests/fuzz/corpus \
+		tests/support/protocol_stubs.c tests/support/protocol_stubs.h \
 		tests/unit/test_x10_write.c \
 		tests/unit/test_socket_io.c tests/integration/test_tcp_diagnostics.c 		tests/unit/test_sigpipe.c \
 		tests/unit/test_usb_endpoint_selection.c \
