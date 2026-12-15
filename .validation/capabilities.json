@@ -17,7 +17,8 @@
           ["scripts/validate/clang-format.sh"],
           ["scripts/validate/shellcheck.sh"],
           ["scripts/validate/strict-libusb-free-compile.sh"],
-          ["env", "MOCHAD_SANITIZERS=disabled", "scripts/validate/unit-tests.sh"]
+          ["env", "MOCHAD_SANITIZERS=disabled", "scripts/validate/unit-tests.sh"],
+          ["scripts/validate/fuzz-smoke.sh"]
         ]
       },
       "full": {
@@ -27,6 +28,7 @@
           ["scripts/validate/shellcheck.sh"],
           ["scripts/validate/strict-libusb-free-compile.sh"],
           ["env", "MOCHAD_SANITIZERS=disabled", "scripts/validate/unit-tests.sh"],
+          ["scripts/validate/fuzz-smoke.sh"],
           ["scripts/validate/tcp-diagnostics-smoke-test.sh"],
           ["scripts/validate/staged-install-contract.sh"],
           ["scripts/validate/native-setup-tool.sh"],
@@ -76,6 +78,7 @@
   "available_validation_scripts": [
     "scripts/validate/strict-libusb-free-compile.sh",
     "scripts/validate/unit-tests.sh",
+    "scripts/validate/fuzz-smoke.sh",
     "scripts/validate/tcp-diagnostics-smoke-test.sh",
     "scripts/validate/staged-install-contract.sh",
     "scripts/validate/source-archive-validation.sh"

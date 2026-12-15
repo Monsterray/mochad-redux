@@ -12,7 +12,7 @@ cleanup() {
 }
 trap cleanup EXIT INT HUP TERM
 
-CFLAGS="${CFLAGS:-} -std=c11 -D_POSIX_C_SOURCE=200809L -DMOCHAD_TESTING -Isrc/core -Isrc/config -Isrc/net -Isrc/usb -Isrc/x10 -Wall -Wextra -Werror -Wformat -Wformat-security -Wshadow -Wpointer-arith -Wcast-align -Wwrite-strings -Wmissing-prototypes -Wstrict-prototypes"
+CFLAGS="${CFLAGS:-} -std=c11 -D_POSIX_C_SOURCE=200809L -DMOCHAD_TESTING -Isrc/core -Isrc/config -Isrc/net -Isrc/usb -Isrc/x10 -Itests/support -Wall -Wextra -Werror -Wformat -Wformat-security -Wshadow -Wpointer-arith -Wcast-align -Wwrite-strings -Wmissing-prototypes -Wstrict-prototypes"
 LDFLAGS="${LDFLAGS:-}"
 
 case "$MOCHAD_SANITIZERS" in
@@ -109,6 +109,16 @@ echo "+ usb_recovery"
 "$CC" $CFLAGS tests/unit/test_usb_recovery.c src/usb/usb_recovery.c \
     -o "$BUILD_DIR/test_usb_recovery" $LDFLAGS
 "$BUILD_DIR/test_usb_recovery"
+
+PROTOCOL_SRCS="tests/support/protocol_stubs.c src/x10/decode.c src/x10/encode.c src/x10/x10state.c src/x10/mochad_event.c src/net/transport_evidence.c src/usb/x10_write.c"
+
+for name in decode encode_framing x10state; do
+    echo
+    echo "+ $name"
+    # shellcheck disable=SC2086
+    "$CC" $CFLAGS "tests/unit/test_$name.c" $PROTOCOL_SRCS -o "$BUILD_DIR/test_$name" $LDFLAGS
+    "$BUILD_DIR/test_$name"
+done
 
 echo
 echo "+ support_bundle"

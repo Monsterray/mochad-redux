@@ -27,6 +27,22 @@ MOCHAD_SANITIZERS=enabled scripts/validate/unit-tests.sh
 
 Fast local iteration may disable sanitizers. Release evidence enables them.
 
+`scripts/validate/fuzz-smoke.sh` replays `tests/fuzz/corpus` under ASan and
+UBSan. With `CC=clang` and `MOCHAD_FUZZ_SECONDS=60` it also runs libFuzzer.
+CI runs the 60 second fuzz job on Linux only.
+
+The decode golden rows are characterization output. Regenerate them only for an
+intended decoder change: `test_decode --generate < inputs.txt` (see the header
+of `tests/unit/test_decode.c`).
+
+`scripts/validate/clang-format.sh` is pinned to clang-format major version 18,
+the version CI installs on Ubuntu 24.04. Set `CLANG_FORMAT` and
+`CLANG_FORMAT_MAJOR` to use a different version on purpose.
+
+`scripts/validate/hardening-check.sh ./mochad` asserts PIE, RELRO, BIND_NOW and
+the stack protector on a Linux build. `./configure --disable-hardening` turns
+the hardening flags off.
+
 ## Focused Tests
 
 | Area | Primary evidence |
@@ -34,6 +50,10 @@ Fast local iteration may disable sanitizers. Release evidence enables them.
 | Configuration precedence and validation | `tests/unit/test_config.c` |
 | Diagnostic JSON and bounds | `tests/unit/test_diagnostics.c` |
 | CM19A RF encoding | `tests/unit/test_encode_rf.c` |
+| `cm15a_decode` golden output, lengths 0-9 per opcode | `tests/unit/test_decode.c`, `tests/unit/decode_cases.inc` |
+| Command-line framing and overlong lines | `tests/unit/test_encode_framing.c` |
+| RF security sensor table bound | `tests/unit/test_x10state.c` |
+| Decoder and framing fuzzing | `tests/fuzz/fuzz_protocol.c`, `scripts/validate/fuzz-smoke.sh` |
 | Legacy native/XML framing | `tests/golden/test_mochad_event.c` |
 | Partial writes and `EINTR` | `tests/unit/test_socket_io.c` |
 | TCP diagnostic framing | `tests/integration/test_tcp_diagnostics.c` |
