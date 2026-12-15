@@ -8,6 +8,13 @@ entry should link to validation evidence when available.
 
 ## [Unreleased]
 
+### Changed
+
+- USB recovery: the daemon now starts and serves TCP with no controller
+  attached, retries attach forever with 500 ms to 30 s backoff (also without
+  hotplug), and recovers from non-fatal transfer errors (bounded) instead of
+  exiting. The systemd unit uses `RestartSec=5` and `StartLimitIntervalSec=0`.
+
 ### Added
 
 - An offline sanitized support-bundle collector for allowlisted diagnostics

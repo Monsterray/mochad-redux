@@ -24,6 +24,8 @@ typedef struct {
     uint64_t retry_at_ms;
     unsigned int retry_count;
     int arrival_seen;
+    unsigned int transfer_errors;
+    int polling;
 } mochad_usb_recovery;
 
 void mochad_usb_recovery_init(mochad_usb_recovery *recovery, uint16_t product, int ready);
@@ -34,6 +36,11 @@ void mochad_usb_recovery_detached(mochad_usb_recovery *recovery);
 void mochad_usb_recovery_attach_result(mochad_usb_recovery *recovery, int succeeded,
                                        uint64_t now_ms);
 int mochad_usb_recovery_timeout_ms(const mochad_usb_recovery *recovery, uint64_t now_ms);
+void mochad_usb_recovery_set_polling(mochad_usb_recovery *recovery, int polling);
+/* Returns 1 when the error was routed to recovery, 0 when the bounded budget is spent. */
+int mochad_usb_recovery_transfer_error(mochad_usb_recovery *recovery, uint16_t product);
+void mochad_usb_recovery_transfer_ok(mochad_usb_recovery *recovery);
+unsigned int mochad_usb_recovery_backoff_ms(unsigned int failures);
 int mochad_usb_recovery_ready(const mochad_usb_recovery *recovery);
 int mochad_usb_recovery_retrying(const mochad_usb_recovery *recovery);
 
