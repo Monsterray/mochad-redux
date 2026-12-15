@@ -15,7 +15,7 @@ workflows have run successfully on `develop` and branch protection is updated.
 | C format and shell safety | ClangFormat and ShellCheck |
 | Ubuntu LTS | strict compile, sanitizer unit tests, TCP diagnostics, full native build, runtime version |
 | Ubuntu Latest | supported toolchain compatibility (runner pinned to `ubuntu-22.04`; name kept for branch protection) |
-| macOS 14 | strict compile, sanitizer unit tests, native build |
+| macOS 15 | strict compile, sanitizer unit tests, native build |
 | Daemon with -Werror and ASan/UBSan | real daemon build and smoke test |
 | Fuzz smoke (clang, 60 s) | libFuzzer on decoder and framing |
 | Debian Stable | distro compatibility |

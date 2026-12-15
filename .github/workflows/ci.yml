@@ -97,8 +97,8 @@ jobs:
         run: scripts/validate/hardening-check.sh ./mochad
 
   macos:
-    name: macOS 14
-    runs-on: macos-14
+    name: macOS 15
+    runs-on: macos-15
 
     steps:
       - name: Check out source
