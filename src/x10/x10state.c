@@ -93,7 +93,7 @@ void hua_sec_event(unsigned char *secaddr, unsigned int funcint, unsigned int se
     }
 
     /* Add new device */
-    if ((X10sensorcount + 1) >= (sizeof(X10sensors) / sizeof(x10secsensor_t)))
+    if (X10sensorcount >= (sizeof(X10sensors) / sizeof(x10secsensor_t)))
         return;
     sen = &X10sensors[X10sensorcount];
     sen->secaddr = secaddr32;

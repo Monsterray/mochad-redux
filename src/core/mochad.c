@@ -2012,7 +2012,11 @@ static int mydaemon(void) {
         return 1;
     }
     syslog(LOG_NOTICE, "[USB] libusb initialized");
+#if defined(LIBUSB_API_VERSION) && (LIBUSB_API_VERSION >= 0x01000106)
+    libusb_set_option(UsbCtx, LIBUSB_OPTION_LOG_LEVEL, 3);
+#else
     libusb_set_debug(UsbCtx, 3);
+#endif
     mochad_usb_recovery_init(&UsbRecovery, 0, 0);
     register_usb_hotplug_monitor();
 

@@ -98,8 +98,8 @@ typedef struct command_tokens {
 
 static void strupper(char *buf) {
     while (*buf) {
-        if (islower(*buf))
-            *buf = toupper(*buf);
+        if (islower((unsigned char)*buf))
+            *buf = (char)toupper((unsigned char)*buf);
         buf++;
     }
 }
