@@ -14,7 +14,7 @@ FUZZ_SECONDS=${MOCHAD_FUZZ_SECONDS:-0}
 BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mochad-fuzz.XXXXXX")
 trap 'rm -rf "$BUILD_DIR"' EXIT INT HUP TERM
 
-CFLAGS="-std=c11 -D_POSIX_C_SOURCE=200809L -DMOCHAD_TESTING -Isrc/core -Isrc/config -Isrc/net -Isrc/usb -Isrc/x10 -Itests/support -g -O1 -Wall -Wextra -Werror -fno-omit-frame-pointer"
+CFLAGS="-std=c11 -D_POSIX_C_SOURCE=200809L -DMOCHAD_TESTING -Isrc/core -Isrc/config -Isrc/net -Isrc/usb -Isrc/x10 -Itests/support -g -O1 -Wall -Wextra -Werror -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
 SRCS="tests/fuzz/fuzz_protocol.c tests/support/protocol_stubs.c src/x10/decode.c src/x10/encode.c src/x10/x10state.c src/x10/mochad_event.c src/net/transport_evidence.c src/usb/x10_write.c"
 
 echo "== mochad-redux validation: fuzz smoke =="

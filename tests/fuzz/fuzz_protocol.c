@@ -41,7 +41,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (len)
         memcpy(buf, data + 1, len);
 
-    stub_reset();
+    stub_reset_protocol();
     if (mode < 2) {
         Cm19a = (int)mode;
         raw_data = (data[0] & 4) ? 1 : 0;

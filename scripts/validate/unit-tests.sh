@@ -12,6 +12,8 @@ cleanup() {
 }
 trap cleanup EXIT INT HUP TERM
 
+bash tests/unit/test_validator_overrides.sh "$BUILD_DIR"
+
 CFLAGS="${CFLAGS:-} -std=c11 -D_POSIX_C_SOURCE=200809L -DMOCHAD_TESTING -Isrc/core -Isrc/config -Isrc/net -Isrc/usb -Isrc/x10 -Itests/support -Wall -Wextra -Werror -Wformat -Wformat-security -Wshadow -Wpointer-arith -Wcast-align -Wwrite-strings -Wmissing-prototypes -Wstrict-prototypes"
 LDFLAGS="${LDFLAGS:-}"
 

@@ -11,5 +11,6 @@ extern int stub_usb_write_calls;
 extern int stub_del_client_calls;
 
 void stub_reset(void);
+void stub_reset_protocol(void);
 
 #endif

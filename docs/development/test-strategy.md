@@ -32,6 +32,8 @@ Fast local iteration may disable sanitizers. Release evidence enables them.
 
 `scripts/validate/fuzz-smoke.sh` replays `tests/fuzz/corpus` under ASan and
 UBSan. With `CC=clang` and `MOCHAD_FUZZ_SECONDS=60` it also runs libFuzzer.
+Set `MOCHAD_FUZZ_ARTIFACT_DIR` to retain libFuzzer crash inputs outside the
+temporary build directory. The default directory is removed on exit.
 CI runs the 60 second fuzz job on Linux only.
 
 The decode golden rows are characterization output. Regenerate them only for an

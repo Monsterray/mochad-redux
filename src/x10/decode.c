@@ -706,6 +706,17 @@ static timems_t get_timems(void) {
 
 #define DUP_TIME (650)
 
+struct dup_entry {
+    timems_t timems;              /* Expire time in milliseconds */
+    unsigned char rf_command[16]; /* RF command */
+    int rf_cmd_len;               /* 0=unused */
+};
+static struct dup_entry dups[16];
+
+#ifdef MOCHAD_TESTING
+void reset_decode_duplicates(void) { memset(dups, 0, sizeof(dups)); }
+#endif
+
 /* if (buf,len) not in dups, add (buf,len) with curtime+100, return 0
  * if (buf,len) in dups && timer not expired, discard (buf,len), return 1
  * if (buf,len) in dups && timer expired, add (buf,len) with curtime+100ms,
@@ -713,12 +724,6 @@ static timems_t get_timems(void) {
  * if len==-1, return 1 if Rx is still going on, else return 0
  */
 static int dup_filter(const unsigned char *buf, int len) {
-    struct dup_entry {
-        timems_t timems;              /* Expire time in milliseconds */
-        unsigned char rf_command[16]; /* RF command */
-        int rf_cmd_len;               /* 0=unused */
-    };
-    static struct dup_entry dups[16];
     size_t i, add_index = 0;
     int firstunused = -1, inuse = 0;
     struct dup_entry *p;

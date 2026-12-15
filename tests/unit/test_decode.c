@@ -44,9 +44,8 @@ static void run_one(int cm19a, const char *hex) {
     unsigned char buf[32];
     size_t len = parse_hex(hex, buf, sizeof(buf));
 
-    stub_reset();
+    stub_reset_protocol();
     Cm19a = cm19a;
-    raw_data = 0;
     cm15a_decode(3, buf, (unsigned int)len);
 }
 
@@ -85,13 +84,16 @@ static int generate(void) {
 }
 
 int main(int argc, char **argv) {
-    size_t i;
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    size_t step;
     int failures = 0;
 
     if (argc > 1 && strcmp(argv[1], "--generate") == 0)
         return generate();
 
-    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    /* Check the same expectations in both orders, including repeated packets. */
+    for (step = 0; step < 2 * count; step++) {
+        size_t i = step < count ? step : 2 * count - step - 1;
         const struct decode_case *c = &cases[i];
         run_one(c->cm19a, c->hex);
         if (strcmp(stub_out, c->expect) != 0 || stub_usb_write_calls != c->usb_writes) {
@@ -103,10 +105,9 @@ int main(int argc, char **argv) {
         }
     }
     if (failures) {
-        fprintf(stderr, "FAIL: %d of %zu decode cases\n", failures,
-                sizeof(cases) / sizeof(cases[0]));
+        fprintf(stderr, "FAIL: %d of %zu decode runs\n", failures, 2 * count);
         return 1;
     }
-    printf("PASS: decode (%zu cases)\n", sizeof(cases) / sizeof(cases[0]));
+    printf("PASS: decode (%zu cases, forward and reverse)\n", count);
     return 0;
 }

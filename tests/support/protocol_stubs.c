@@ -14,6 +14,9 @@
 #include "global.h"
 #include "socket_io.h"
 #include "protocol_stubs.h"
+#include "transport_evidence.h"
+#include "x10_write.h"
+#include "x10state.h"
 
 int Cm19a = 1;
 int PollTimeOut = -1;
@@ -31,6 +34,18 @@ void stub_reset(void) {
     stub_out_len = 0;
     stub_usb_write_calls = 0;
     stub_del_client_calls = 0;
+}
+
+void stub_reset_protocol(void) {
+    cancel_pending_x10out();
+    mochad_transport_evidence_reset();
+    hua_sec_init();
+    reset_decode_duplicates();
+    Cm19a = 1;
+    raw_data = 0;
+    RfToPl16 = 0xFFFF;
+    RfToRf16 = 0;
+    stub_reset();
 }
 
 static void stub_append(const char *text, size_t len) {

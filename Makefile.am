@@ -90,7 +90,7 @@ EXTRA_DIST = packaging/linux/config/mochad.conf.example \
 		scripts/validate/source-archive-validation.sh \
 		scripts/validate/strict-libusb-free-compile.sh \
 		scripts/validate/tcp-diagnostics-smoke-test.sh \
-		scripts/validate/unit-tests.sh \
+		scripts/validate/unit-tests.sh tests/unit/test_validator_overrides.sh \
 		scripts/validate/fuzz-smoke.sh \
 		scripts/validate/hardening-check.sh \
 		scripts/validate/version-consistency.sh \

@@ -30,3 +30,7 @@ void cm15a_decode_plc(int fd, unsigned char *buf, size_t len);
 void cm15a_decode_rf(int fd, unsigned char *buf, unsigned int len);
 
 void cm15a_decode(int fd, unsigned char *buf, unsigned int len);
+
+#ifdef MOCHAD_TESTING
+void reset_decode_duplicates(void);
+#endif
