@@ -134,6 +134,8 @@ static unsigned long UsbAckReceivedCount = 0;
 static unsigned long UsbAckTimeoutCount = 0;
 static unsigned long UsbUnexpectedOneByteCount = 0;
 static mochad_usb_recovery UsbRecovery;
+static int ClearHaltOnRelease = 0;
+#define USB_TRANSFER_ERROR_LIMIT 5U
 static uint16_t ActiveProductId = 0;
 static int UsbDetachStarted = 0;
 static uint64_t UsbDetachDeadlineMs = 0;
@@ -1477,12 +1479,30 @@ static int ensure_main_poll_capacity(nfds_t needed) {
     return ensure_pollfd_capacity(&Pollfds, &PollfdCapacity, needed);
 }
 
+/*
+ * A transfer failed for a reason other than disconnect. Detach, clear the
+ * endpoint halt, and reattach. After a bounded run of failures with no good
+ * transfer in between, exit so the service manager restarts the daemon.
+ */
+static void usb_transfer_failed(const char *what, int status) {
+    if (mochad_usb_recovery_transfer_error(&UsbRecovery, ActiveProductId)) {
+        ClearHaltOnRelease = 1;
+        syslog(LOG_WARNING, "[USB] %s transfer failed status=%d; recovering controller (%u/%u)",
+               what, status, UsbRecovery.transfer_errors, USB_TRANSFER_ERROR_LIMIT);
+        return;
+    }
+    syslog(LEVEL, "[USB] %s transfer failed status=%d; recovery budget spent, shutting down", what,
+           status);
+    Do_exit = 2;
+}
+
 static void IntrOut_cb(struct libusb_transfer *transfer) {
     IntrOut_submitted = 0;
     IntrOut_canceling = 0;
 
     if (transfer->status == LIBUSB_TRANSFER_COMPLETED) {
         dbprintf("IntrOut callback len %d\n", transfer->actual_length);
+        mochad_usb_recovery_transfer_ok(&UsbRecovery);
         IntrOut_completed = 1;
         UsbOutCompletedCount++;
         mochad_transport_evidence_usb_completed();
@@ -1515,7 +1535,7 @@ static void IntrOut_cb(struct libusb_transfer *transfer) {
     IntrOut_completed = 1;
     mochad_transport_evidence_usb_failed(transfer->status);
     mochad_transport_evidence_attempt_terminal("failed", transfer_status_name(transfer->status));
-    Do_exit = 2;
+    usb_transfer_failed("output", transfer->status);
 }
 
 static void IntrIn_cb(struct libusb_transfer *transfer) {
@@ -1543,9 +1563,10 @@ static void IntrIn_cb(struct libusb_transfer *transfer) {
     if (transfer->status != LIBUSB_TRANSFER_COMPLETED) {
         syslog(LEVEL, "[USB] interrupt input transfer failed status=%s(%d)",
                transfer_status_name(transfer->status), transfer->status);
-        Do_exit = 2;
+        usb_transfer_failed("input", transfer->status);
         return;
     }
+    mochad_usb_recovery_transfer_ok(&UsbRecovery);
 
     /* dbprintf("IntrIn callback len %d ", transfer->actual_length); */
     /* hexdump(transfer->buffer, transfer->actual_length); */
@@ -1583,10 +1604,9 @@ static void IntrIn_cb(struct libusb_transfer *transfer) {
             mochad_usb_recovery_removed(&UsbRecovery, ActiveProductId);
             return;
         }
-        syslog(LEVEL,
-               "[USB] interrupt input transfer resubmit failed rc=%d error=%s; shutting down", r,
+        syslog(LEVEL, "[USB] interrupt input transfer resubmit failed rc=%d error=%s", r,
                usb_error_name(r));
-        Do_exit = 2;
+        usb_transfer_failed("input resubmit", r);
         return;
     }
     IntrIn_submitted = 1;
@@ -1707,6 +1727,14 @@ static void release_controller_handle(const char *context) {
     if (Devh == NULL)
         return;
 
+    if (ClearHaltOnRelease) {
+        /* Best effort: a stalled endpoint stays halted until cleared. */
+        ClearHaltOnRelease = 0;
+        if (InEndpoint)
+            libusb_clear_halt(Devh, InEndpoint);
+        if (OutEndpoint)
+            libusb_clear_halt(Devh, OutEndpoint);
+    }
     release_result = libusb_release_interface(Devh, 0);
     if (release_result < 0 && release_result != LIBUSB_ERROR_NO_DEVICE) {
         syslog(LEVEL, "[USB] interface release failed context=%s rc=%d error=%s", context,
@@ -1809,6 +1837,14 @@ static int detach_disconnected_controller(void) {
     return 0;
 }
 
+static int usb_hotplug_active(void) {
+#ifdef MOCHAD_HAVE_LIBUSB_HOTPLUG
+    return HotplugRegistered;
+#else
+    return 0;
+#endif
+}
+
 static void process_usb_recovery(void) {
     mochad_usb_recovery_action action;
     uint64_t now_ms = monotonic_ms();
@@ -1827,15 +1863,11 @@ static void process_usb_recovery(void) {
     r = attach_controller(UsbRecovery.expected_product);
     mochad_usb_recovery_attach_result(&UsbRecovery, r == 0, now_ms);
     if (r < 0) {
-        if (mochad_usb_recovery_retrying(&UsbRecovery)) {
-            syslog(LOG_INFO, "[USB] controller recovery deferred rc=%d error=%s retry_ms=500", r,
-                   usb_error_name(r));
-        } else {
-            syslog(LEVEL,
-                   "[USB] controller recovery retry limit reached rc=%d error=%s; waiting for a "
-                   "new arrival event",
-                   r, usb_error_name(r));
-        }
+        /* Log the state change once; later retries stay at debug level. */
+        syslog(UsbRecovery.retry_count == 1 ? LOG_NOTICE : LOG_DEBUG,
+               "[USB] controller recovery deferred rc=%d error=%s attempt=%u next_retry_ms=%u", r,
+               usb_error_name(r), UsbRecovery.retry_count,
+               mochad_usb_recovery_backoff_ms(UsbRecovery.retry_count));
         return;
     }
 
@@ -2059,16 +2091,20 @@ static int mydaemon(void) {
     }
 #endif
     syslog(LOG_NOTICE, "[USB] looking for CM15A/CM19A controller");
+    mochad_usb_recovery_set_polling(&UsbRecovery, !usb_hotplug_active());
     r = attach_controller(0);
     if (r < 0) {
-        syslog(LEVEL, "[USB] could not open CM15A/CM19A rc=%d error=%s; %s", r, usb_error_name(r),
-               usb_claim_hint());
-        dbprintf("Could not find/open CM15A/CM19A %d\n", r);
-        goto out;
+        /* Stay up: serve TCP, report usb_connected=false, retry with backoff. */
+        syslog(LOG_WARNING,
+               "[USB] no CM15A/CM19A controller at startup rc=%d error=%s; %s; will keep retrying",
+               r, usb_error_name(r), usb_claim_hint());
+        mochad_usb_recovery_attach_result(&UsbRecovery, 0, monotonic_ms());
+    } else {
+        mochad_usb_recovery_init(&UsbRecovery, ActiveProductId, 1);
+        mochad_usb_recovery_set_polling(&UsbRecovery, !usb_hotplug_active());
+        syslog(LOG_NOTICE, "[USB] controller initialized");
+        syslog(LOG_NOTICE, "[USB] transfers started");
     }
-    mochad_usb_recovery_init(&UsbRecovery, ActiveProductId, 1);
-    syslog(LOG_NOTICE, "[USB] controller initialized");
-    syslog(LOG_NOTICE, "[USB] transfers started");
 
     /* Ignore SIGPIPE before the first listener exists.  On Linux every send()
      * carries MSG_NOSIGNAL, but that flag is absent on macOS and the BSDs,
@@ -2105,7 +2141,8 @@ static int mydaemon(void) {
         goto out_deinit;
     memset(&timeout, 0, sizeof(timeout));
 
-    initialize_attached_controller();
+    if (mochad_usb_recovery_ready(&UsbRecovery))
+        initialize_attached_controller();
 
     /**** sockets ****/
     listenfd = create_listener("main", ServerPort);
