@@ -345,8 +345,8 @@ static int test_golden_command_table(void) {
                  golden_cases[i].line, golden_cases[i].writes, usb_write_calls - before);
         if (expect(usb_write_calls - before == golden_cases[i].writes, message))
             return 1;
-        snprintf(message, sizeof(message), "golden '%s': reply was '%s'", golden_cases[i].line,
-                 socket_out);
+        snprintf(message, sizeof(message), "golden '%.64s': reply was '%.96s'",
+                 golden_cases[i].line, socket_out);
         if (expect(strcmp(socket_out, golden_cases[i].reply) == 0, message))
             return 1;
         /* Drain so the next case sees an idle write queue. */
