@@ -150,11 +150,14 @@ cleanup workflow.
 
 ## Client and Debug Logging
 
-At INFO, the first command identifies an active client; its disconnect remains
-visible. Short connections that send no commands and close within five seconds
-are logged at DEBUG, reducing noise from TCP health probes. Longer receive-only
-clients remain visible on disconnect. Connection failures, output queue overflow,
-and stalled-client warnings remain visible at INFO.
+Connections that close in less than five seconds log at DEBUG if they send
+no commands or only read-only diagnostics (`hello`, `capabilities`, `health`,
+`clients`, `config`, `version`, `evidence`). The daemon checks each complete
+command at CR, LF, or NUL, even if it arrives across multiple TCP reads.
+
+The first other command makes a session visible at NOTICE. After five seconds,
+the next input or disconnect makes even an idle session visible. Connection
+failures, output queue overflow, and stalled-client warnings remain visible at INFO.
 
 Raw byte hexdumps use DEBUG instead of unconditional stdout output. This does
 not change raw-data mode, native TCP lines, XMLSocket NUL framing, or OpenRemote

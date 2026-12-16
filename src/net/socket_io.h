@@ -17,7 +17,14 @@ int send_all(int fd, const void *buffer, size_t length);
 typedef struct {
     uint64_t connected_ms;
     size_t received_bytes;
+    int announced; /* "active" NOTICE already logged */
 } mochad_client_activity;
+
+#define MOCHAD_CLIENT_SHORT_SESSION_MS 5000
+
+/* Set non_diagnostic only after parsing a complete non-diagnostic command. */
+int mochad_client_input_needs_announce(const mochad_client_activity *activity, int non_diagnostic,
+                                       uint64_t now_ms);
 
 int mochad_client_disconnect_log_level(const mochad_client_activity *activity, uint64_t now_ms);
 
