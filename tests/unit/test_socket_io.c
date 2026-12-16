@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <syslog.h>
 #include <unistd.h>
 
 struct fake_sender_state {
@@ -123,6 +124,33 @@ static int test_real_socketpair(void) {
 }
 
 int main(void) {
+    const mochad_client_activity probe = {1000, 0, 0};
+    const mochad_client_activity command_client = {1000, 6, 1};
+
+    if (expect(mochad_client_disconnect_log_level(&probe, 1001) == LOG_DEBUG,
+               "short empty health probe must be DEBUG") ||
+        expect(mochad_client_disconnect_log_level(&probe, 6000) == LOG_NOTICE,
+               "persistent empty client must remain visible") ||
+        expect(mochad_client_disconnect_log_level(&command_client, 1001) == LOG_NOTICE,
+               "command client must remain visible") ||
+        expect(mochad_client_disconnect_log_level(&probe, 999) == LOG_NOTICE,
+               "invalid elapsed time must not hide a disconnect"))
+        return 1;
+
+    const mochad_client_activity health = {1000, 7, 0};
+    if (expect(!mochad_client_input_needs_announce(&health, 0, 5999),
+               "short health must not announce") ||
+        expect(mochad_client_disconnect_log_level(&health, 5999) == LOG_DEBUG,
+               "short health session closes at DEBUG") ||
+        expect(mochad_client_input_needs_announce(&health, 1, 1100),
+               "a command after health must announce") ||
+        expect(mochad_client_input_needs_announce(&health, 0, 6000),
+               "input after five seconds must announce") ||
+        expect(mochad_client_disconnect_log_level(&health, 6000) == LOG_NOTICE,
+               "long diagnostic session closes at NOTICE") ||
+        expect(!mochad_client_input_needs_announce(&command_client, 1, 7000), "announce only once"))
+        return 1;
+
     if (test_partial_writes())
         return 1;
     if (test_eintr_retry())

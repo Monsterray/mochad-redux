@@ -2,7 +2,7 @@
 *.swp
 .DS_Store
 tags
-mochad
+/mochad
 *.out
 *.o
 *.a
@@ -11,7 +11,6 @@ mochad
 *.pyc
 __pycache__/
 *.dSYM/
-__pycache__/
 *.gcda
 *.gcno
 *.gcov
@@ -34,12 +33,22 @@ aclocal.m4
 Makefile
 !opkg/Makefile
 Makefile.in
-config.h*
-!/config.h
+/config.h*
 configure
 scripts/mochad-redux-setup
-build/
-build-*/
+/build/
+/build-*/
 /mochad-redux-*.tar.gz
 /mochad-redux-[0-9]*/
 *support-bundle*.tar.gz
+
+# Local environments, test caches and logs
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.log

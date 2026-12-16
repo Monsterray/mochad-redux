@@ -147,3 +147,19 @@ Normal removal does not delete users, groups, or configuration.
 
 See [native rollback](native-install-rollback.md) for the complete managed
 cleanup workflow.
+
+## Client and Debug Logging
+
+Connections that close in less than five seconds log at DEBUG if they send
+no commands or only read-only diagnostics (`hello`, `capabilities`, `health`,
+`clients`, `config`, `version`, `evidence`). The daemon checks each complete
+command at CR, LF, or NUL, even if it arrives across multiple TCP reads.
+
+The first other command makes a session visible at NOTICE. After five seconds,
+the next input or disconnect makes even an idle session visible. Connection
+failures, output queue overflow, and stalled-client warnings remain visible at INFO.
+
+Raw byte hexdumps use DEBUG instead of unconditional stdout output. This does
+not change raw-data mode, native TCP lines, XMLSocket NUL framing, or OpenRemote
+responses. Use DEBUG when diagnosing probe connections or raw USB packets.
+Client IDs still identify each connection across lifecycle messages.

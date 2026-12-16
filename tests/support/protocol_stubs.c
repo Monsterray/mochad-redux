@@ -144,6 +144,10 @@ int or20client(int fd) {
     return 0;
 }
 
+void announce_client_command(int fd) {
+    (void)fd;
+}
+
 int del_client(int fd) {
     (void)fd;
     stub_del_client_calls++;

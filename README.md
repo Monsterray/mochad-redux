@@ -111,6 +111,16 @@ The main listener uses newline-delimited mochad events and commands. Port
 NUL-delimited data; it does not provide structured XML. Port `1101` preserves
 the existing OpenRemote protocol. New integrations should use port `1099`.
 
+A powerline address alone selects a unit. For example, send `pl b3`, `pl b4`,
+then `pl b on` on separate lines to turn on both units. An invalid function
+such as `pl b3 bogus` sends no frames.
+
+A `Tx` event means the daemon accepted that frame. A two-frame command can
+produce an address event followed by a private error if the function fails.
+OpenRemote sends one reply per connection and returns `ok` only after it
+accepts the entire transmit command. Neither `Tx` nor `ok` confirms USB
+completion, controller acknowledgement, or physical activation.
+
 Maintained source lives under `src/`, tests under `tests/`, Linux templates
 under `packaging/`, maintenance tools under `scripts/`, and release evidence
 under `validation/`. See the
@@ -139,7 +149,21 @@ Default listeners are:
 | XMLSocket | `0.0.0.0:1100` | Legacy NUL-delimited compatibility |
 | OpenRemote | `0.0.0.0:1101` | Legacy OpenRemote compatibility |
 
-Configuration precedence is:
+### Network exposure and limits
+
+By default, all three listeners bind to `0.0.0.0` (all IPv4 interfaces).
+The daemon does not authenticate clients. Anyone who can connect can send
+raw controller bytes with `PT` or clear the daemon's in-memory device and
+sensor state with `ST 0`. Restrict access to trusted clients and keep the
+listeners off the public internet. See [SECURITY.md](SECURITY.md).
+
+- Each listener accepts up to 32 simultaneous clients.
+- The 80-byte line buffer accepts up to 78 command bytes before the delimiter.
+  The parser discards longer lines.
+- Send one command per OpenRemote connection. The daemon closes the
+  connection after the first nonempty command.
+
+### Configuration precedence
 
 1. Compiled defaults.
 2. Optional file from `MOCHAD_CONFIG` or `--config`.
