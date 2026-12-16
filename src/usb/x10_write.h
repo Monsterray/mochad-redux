@@ -18,9 +18,17 @@
  */
 
 #include <stddef.h>
+#include <stdint.h>
 
 int send_next_x10out(void);
 void cancel_pending_x10out(void);
 void cancel_pending_x10out_with_reason(const char *reason);
 
 int x10_write(unsigned char *buf, size_t buflen);
+
+/* Monotonic clock used for the ACK deadline, in milliseconds. */
+uint64_t mochad_x10_monotonic_ms(void);
+/* Milliseconds until the ACK deadline (0 when expired); -1 when none is armed. */
+int x10_write_ack_remaining_ms(uint64_t now_ms);
+/* Start a new ACK window after an expired deadline did not advance the queue. */
+void x10_write_rearm_ack_timeout(void);

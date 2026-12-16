@@ -22,7 +22,9 @@
  * (0x55) before sending the next item from the queue.
  */
 
+#include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #include <string.h>
 #include <ctype.h>
 #include <stdarg.h>
@@ -70,6 +72,48 @@ static int add_x10out(unsigned char *buf, size_t buflen, const mochad_transport_
     return buflen;
 }
 
+#define X10_ACK_TIMEOUT_MS 2000
+
+/*
+ * The ACK deadline is a monotonic time fixed when a write is submitted. The
+ * poll loop checks it on every iteration, so steady client or USB traffic
+ * cannot postpone it. PollTimeOut mirrors the armed state for older callers.
+ */
+static int AckArmed = 0;
+static uint64_t AckDeadlineMs = 0;
+
+uint64_t mochad_x10_monotonic_ms(void) {
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        return 0;
+    return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+}
+
+static void arm_ack_timeout(void) {
+    AckArmed = 1;
+    AckDeadlineMs = mochad_x10_monotonic_ms() + X10_ACK_TIMEOUT_MS;
+    PollTimeOut = X10_ACK_TIMEOUT_MS;
+}
+
+static void disarm_ack_timeout(void) {
+    AckArmed = 0;
+    PollTimeOut = -1;
+}
+
+void x10_write_rearm_ack_timeout(void) {
+    if (AckArmed)
+        arm_ack_timeout();
+}
+
+int x10_write_ack_remaining_ms(uint64_t now_ms) {
+    if (!AckArmed)
+        return -1;
+    if (now_ms >= AckDeadlineMs)
+        return 0;
+    return (int)(AckDeadlineMs - now_ms);
+}
+
 int send_next_x10out(void) {
     x10out_t *outrec;
     int next;
@@ -80,7 +124,7 @@ int send_next_x10out(void) {
         if (Outhead == Outtail) {
             /* Empty */
             Outbusy = 0;
-            PollTimeOut = -1;
+            disarm_ack_timeout();
         } else {
             next = next_index(Outhead);
             outrec = &Outrecs[next];
@@ -90,11 +134,12 @@ int send_next_x10out(void) {
                 mochad_transport_evidence_usb_submit_failed(&outrec->attempt, r);
                 outrec->attempt = mochad_transport_evidence_attempt_retry(&outrec->attempt);
                 mochad_transport_evidence_usb_queued(&outrec->attempt);
-                PollTimeOut = 2 * 1000;
+                arm_ack_timeout();
                 return r;
             }
             mochad_transport_evidence_usb_submitted(&outrec->attempt);
             Outhead = next;
+            arm_ack_timeout();
         }
     }
     return 0;
@@ -107,7 +152,7 @@ void cancel_pending_x10out_with_reason(const char *reason) {
                                                        reason);
     }
     Outbusy = 0;
-    PollTimeOut = -1;
+    disarm_ack_timeout();
 }
 
 void cancel_pending_x10out(void) {
@@ -133,12 +178,12 @@ int x10_write(unsigned char *buf, size_t buflen) {
         r = write_usb(buf, buflen);
         if (r < 0) {
             Outbusy = 0;
-            PollTimeOut = -1;
+            disarm_ack_timeout();
             mochad_transport_evidence_usb_submit_failed(&attempt, r);
             return r;
         }
         mochad_transport_evidence_usb_submitted(&attempt);
-        PollTimeOut = 2 * 1000; /* 2 seconds */
+        arm_ack_timeout();
     }
     return buflen;
 }

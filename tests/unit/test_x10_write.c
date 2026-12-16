@@ -1,7 +1,9 @@
+#define _DEFAULT_SOURCE /* usleep() under -std=c11 on glibc */
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "global.h"
 #include "transport_evidence.h"
@@ -129,6 +131,61 @@ static int test_disconnect_cancels_pending_attempts(void) {
                   "disconnect should terminate queued evidence explicitly");
 }
 
+/*
+ * The ACK deadline is fixed at submit and does not move with later traffic.
+ * The poll loop compares it with the clock on every iteration (R9).
+ */
+static int test_ack_deadline_is_fixed_at_submit(void) {
+    unsigned char first[] = {0x0d, 0x0e};
+    unsigned char second[] = {0x0f};
+    uint64_t submitted;
+    int first_remaining;
+
+    cancel_pending_x10out();
+    write_usb_result = 0;
+    if (expect(x10_write_ack_remaining_ms(mochad_x10_monotonic_ms()) == -1,
+               "idle queue should have no ACK deadline"))
+        return 1;
+
+    submitted = mochad_x10_monotonic_ms();
+    if (expect(x10_write(first, sizeof(first)) == (int)sizeof(first), "write should submit"))
+        return 1;
+    first_remaining = x10_write_ack_remaining_ms(submitted);
+    if (expect(first_remaining > 1900 && first_remaining <= 2000,
+               "deadline should be about 2 s from submit"))
+        return 1;
+
+    /* Later traffic (queueing another write) must not push the deadline out. */
+    usleep(50000);
+    if (expect(x10_write(second, sizeof(second)) == (int)sizeof(second), "second should queue"))
+        return 1;
+    if (expect(x10_write_ack_remaining_ms(submitted + 1999) > 0, "deadline pending before 2 s") ||
+        expect(x10_write_ack_remaining_ms(submitted + 2100) == 0,
+               "deadline should expire at ~2 s despite later traffic"))
+        return 1;
+
+    /* An expired deadline stays expired until the loop re-arms or advances. */
+    if (expect(x10_write_ack_remaining_ms(submitted + 10000) == 0, "expiry should persist"))
+        return 1;
+    x10_write_rearm_ack_timeout();
+    if (expect(x10_write_ack_remaining_ms(mochad_x10_monotonic_ms()) > 1900,
+               "re-arm should open a fresh window"))
+        return 1;
+
+    /* Advancing the queue submits the second packet with its own deadline. */
+    if (expect(send_next_x10out() == 0, "queued packet should submit") ||
+        expect(last_write_len == sizeof(second), "queued packet should reach USB") ||
+        expect(x10_write_ack_remaining_ms(mochad_x10_monotonic_ms()) > 1900,
+               "advanced packet should get a new deadline"))
+        return 1;
+
+    /* Empty queue: the deadline is cleared. */
+    if (expect(send_next_x10out() == 0, "empty queue advance should succeed"))
+        return 1;
+    return expect(x10_write_ack_remaining_ms(mochad_x10_monotonic_ms()) == -1 && PollTimeOut == -1,
+                  "idle queue should clear the deadline");
+}
+
 int main(void) {
     mochad_transport_evidence_reset();
     if (test_initial_submit_failure_does_not_leave_queue_busy())
@@ -138,6 +195,8 @@ int main(void) {
     if (test_shutdown_cancels_pending_attempts())
         return 1;
     if (test_disconnect_cancels_pending_attempts())
+        return 1;
+    if (test_ack_deadline_is_fixed_at_submit())
         return 1;
 
     puts("PASS: x10_write");
