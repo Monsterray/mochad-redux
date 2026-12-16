@@ -48,6 +48,19 @@ int mochad_diag_json_capabilities(char *buffer, size_t buffer_len, int raw_data)
                             json_bool(raw_data));
 }
 
+/* ready: the controller can take a write now. ok stays "daemon answered". */
+static int diag_ready(const mochad_diag_runtime *runtime) {
+    return runtime->usb_connected && runtime->endpoints_ready && runtime->transfers_ready;
+}
+
+static const char *diag_usb_state(const mochad_diag_runtime *runtime) {
+    if (diag_ready(runtime))
+        return "ready";
+    if (runtime->usb_recovering || runtime->usb_connected)
+        return "recovering";
+    return "disconnected";
+}
+
 int mochad_diag_json_health(char *buffer, size_t buffer_len, const char *upstream_base,
                             const mochad_diag_runtime *runtime) {
     if (runtime == NULL || runtime->config == NULL)
@@ -57,7 +70,8 @@ int mochad_diag_json_health(char *buffer, size_t buffer_len, const char *upstrea
         buffer, buffer_len,
         "{\"ok\":true,\"name\":\"mochad-redux\",\"version\":\"%s\","
         "\"upstream_base\":\"%s\","
-        "\"uptime_seconds\":%lu,\"usb_connected\":%s,"
+        "\"uptime_seconds\":%lu,\"ready\":%s,\"usb_state\":\"%s\","
+        "\"usb_connected\":%s,"
         "\"controller\":\"%s\",\"endpoints_ready\":%s,"
         "\"transfers_ready\":%s,\"clients_total\":%lu,"
         "\"usb_tx\":{\"out_completed\":%lu,\"ack_received\":%lu,"
@@ -66,8 +80,9 @@ int mochad_diag_json_health(char *buffer, size_t buffer_len, const char *upstrea
         "\"port\":%d},\"xml\":{\"enabled\":%s,\"port\":%d},"
         "\"openremote\":{\"enabled\":%s,\"port\":%d}}}",
         MOCHAD_REDUX_VERSION, safe_string(upstream_base), runtime->uptime_seconds,
-        json_bool(runtime->usb_connected), safe_string(runtime->controller),
-        json_bool(runtime->endpoints_ready), json_bool(runtime->transfers_ready),
+        json_bool(diag_ready(runtime)), diag_usb_state(runtime), json_bool(runtime->usb_connected),
+        safe_string(runtime->controller), json_bool(runtime->endpoints_ready),
+        json_bool(runtime->transfers_ready),
         runtime->clients_main + runtime->clients_xml + runtime->clients_openremote,
         runtime->usb_out_completed, runtime->usb_ack_received, runtime->usb_ack_timeout,
         runtime->usb_unexpected_one_byte, runtime->config->bind_address,

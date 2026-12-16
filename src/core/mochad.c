@@ -91,6 +91,7 @@ struct client_output_queue {
     size_t head;
     size_t len;
     time_t stalled_since;
+    uint64_t close_at_ms;
 };
 static struct client_output_queue Clientoutputs[MAXCLISOCKETS];
 static struct client_output_queue Clientxmloutputs[MAXCLISOCKETS];
@@ -159,6 +160,7 @@ static int set_fd_nonblocking(int fd);
 static uint64_t monotonic_ms(void);
 
 static void client_output_init(struct client_output_queue *queue) {
+    queue->close_at_ms = 0;
     queue->head = 0;
     queue->len = 0;
     queue->stalled_since = 0;
@@ -317,6 +319,8 @@ static void maybe_finish_x10_transmit(void) {
 static void fill_diag_runtime(mochad_diag_runtime *runtime) {
     runtime->uptime_seconds = uptime_seconds();
     runtime->usb_connected = usb_connected();
+    runtime->usb_recovering =
+        UsbRecovery.state != MOCHAD_USB_READY && UsbRecovery.state != MOCHAD_USB_DISCONNECTED;
     runtime->controller = controller_model();
     runtime->endpoints_ready = endpoints_ready();
     runtime->transfers_ready = transfers_ready();
@@ -404,31 +408,12 @@ static int xmlclient(int fd) {
     return 0;
 }
 
-/* Return 0 if the socket fd is not an OpenRemote 2.0 client.
- * Else return 1. OR clients connect to OpenRemotePort, default 1101, so that is
- * used.
- *
- */
 int or20client(int fd) {
-    struct sockaddr_storage locl;
-    socklen_t locllen;
-    unsigned short port;
-
-    locllen = sizeof(locl);
-    if (getsockname(fd, (struct sockaddr *)&locl, &locllen) < 0) {
-        dbprintf("getsockname -1/%d\n", errno);
-        return 0;
+    for (int i = 0; i < MAXCLISOCKETS; i++) {
+        if (fd >= 0 && Clientor20socks[i].fd == fd)
+            return 1;
     }
-    if (locl.ss_family == AF_INET) {
-        port = ntohs(((struct sockaddr_in *)&locl)->sin_port);
-    } else if (locl.ss_family == AF_INET6) {
-        port = ntohs(((struct sockaddr_in6 *)&locl)->sin6_port);
-    } else {
-        dbprintf("locl family %d\n", locl.ss_family);
-        return 0;
-    }
-    dbprintf("locl port %d\n", port);
-    return (port == OpenRemotePort);
+    return 0;
 }
 
 /*
@@ -464,8 +449,12 @@ int sockprintf(int fd, const char *fmt, ...) {
 
     buflen = prefix_len + (size_t)body_len;
     if (fd != -1) {
-        if (buflen > 0 && xmlclient(fd) && (aLine[buflen - 1] == '\n')) {
-            aLine[buflen - 1] = '\0';
+        if (xmlclient(fd)) {
+            /* Legacy replies can end in LF CR as well as a single LF. */
+            if (buflen >= 2 && aLine[buflen - 2] == '\n' && aLine[buflen - 1] == '\r')
+                buflen--;
+            if (buflen > 0 && aLine[buflen - 1] == '\n')
+                aLine[buflen - 1] = '\0';
         }
         return queue_client_bytes(fd, aLine, buflen);
     }
@@ -770,6 +759,8 @@ static int queue_client_bytes(int fd, const void *buffer, size_t length) {
 }
 
 static int flush_client_output(int fd, struct client_output_queue *queue, size_t *write_budget) {
+    int close_after_flush = queue->close_at_ms != 0;
+
     while (queue->len > 0 && *write_budget > 0) {
         const unsigned char *chunk;
         size_t available;
@@ -812,10 +803,13 @@ static int flush_client_output(int fd, struct client_output_queue *queue, size_t
         *write_budget -= (size_t)written;
     }
 
+    if (close_after_flush && queue->len == 0)
+        del_client(fd);
     return 0;
 }
 
 static void disconnect_stalled_clients(time_t now) {
+    uint64_t now_ms = monotonic_ms();
     int i;
 
     for (i = 0; i < MAXCLISOCKETS; i++) {
@@ -835,9 +829,8 @@ static void disconnect_stalled_clients(time_t now) {
                    Clientxmlids[i], Clientxmlsocks[i].fd, CLIENT_STALLED_TIMEOUT_SECONDS);
             del_client(Clientxmlsocks[i].fd);
         }
-        if (Clientor20socks[i].fd != -1 && Clientor20outputs[i].len > 0 &&
-            Clientor20outputs[i].stalled_since != 0 &&
-            now - Clientor20outputs[i].stalled_since >= CLIENT_STALLED_TIMEOUT_SECONDS) {
+        if (Clientor20socks[i].fd != -1 && Clientor20outputs[i].close_at_ms != 0 &&
+            now_ms >= Clientor20outputs[i].close_at_ms) {
             syslog(LOG_INFO,
                    "[CLIENT] output stalled client_id=%u type=openremote fd=%d seconds=%d; "
                    "disconnecting",
@@ -926,8 +919,17 @@ static int copy_clients(struct pollfd *Clients) {
             *Clients++ = Clientxmlsocks[i];
         }
         if (Clientor20socks[i].fd != -1) {
+            struct pollfd *entry = Clients;
             Clientor20socks[i].events = POLLIN | (Clientor20outputs[i].len > 0 ? POLLOUT : 0);
             *Clients++ = Clientor20socks[i];
+            if (Clientor20states[i].finished) {
+                struct client_output_queue *queue = &Clientor20outputs[i];
+                /* Only the first command runs. Bound the entire drain, even
+                 * when the socket never becomes writable. */
+                entry->events = POLLOUT;
+                if (queue->close_at_ms == 0)
+                    queue->close_at_ms = monotonic_ms() + CLIENT_STALLED_TIMEOUT_SECONDS * 1000U;
+            }
         }
     }
     dbprintf("copy_clients %d\n", NClients + NxmlClients + Nor20Clients);
@@ -1461,6 +1463,20 @@ static int timeval_to_timeout_ms(const struct timeval *timeout) {
 static int combined_poll_timeout_ms(int x10_timeout_ms) {
     struct timeval usb_timeout;
     int usb_timeout_ms;
+
+    /* An idle daemon can otherwise block forever on a non-reading peer.
+     * An active X10 timer already wakes poll within two seconds. */
+    if (x10_timeout_ms < 0 && Nor20Clients > 0) {
+        uint64_t now = monotonic_ms();
+        for (int i = 0; i < MAXCLISOCKETS; i++) {
+            uint64_t deadline = Clientor20outputs[i].close_at_ms;
+            if (deadline == 0)
+                continue;
+            int remaining = deadline > now ? (int)(deadline - now) : 0;
+            if (x10_timeout_ms < 0 || remaining < x10_timeout_ms)
+                x10_timeout_ms = remaining;
+        }
+    }
 
     if (libusb_get_next_timeout(UsbCtx, &usb_timeout) != 1)
         return x10_timeout_ms;

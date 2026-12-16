@@ -12,6 +12,7 @@
 typedef struct mochad_diag_runtime {
     unsigned long uptime_seconds;
     int usb_connected;
+    int usb_recovering; /* detach/attach/retry in progress */
     const char *controller;
     int endpoints_ready;
     int transfers_ready;
