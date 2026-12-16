@@ -68,6 +68,19 @@ int sockprintf(int fd, const char *fmt, ...) {
 
 int or20client(int fd) { return fd == or20_fd; }
 
+static int command_announcements;
+static int health_calls;
+
+void announce_client_command(int fd) {
+    if (fd >= 0)
+        command_announcements++;
+}
+
+int del_client(int fd) {
+    (void)fd;
+    return 0;
+}
+
 void hexdump(void *p, size_t len) {
     (void)p;
     (void)len;
@@ -160,6 +173,7 @@ int mochad_diag_capabilities(int fd) {
     return 0;
 }
 int mochad_diag_health(int fd) {
+    health_calls++;
     (void)fd;
     return 0;
 }
@@ -228,6 +242,33 @@ static int test_invalid_rf_command_is_rejected(void) {
         return 1;
     return expect(strstr(evidence, "\"kind\":\"redux.command_rejected\"") != NULL,
                   "invalid RF command rejection evidence missing");
+}
+
+static int test_diagnostic_framing(void) {
+    cm15a_encode_state_t state;
+    unsigned char first[] = "he";
+    unsigned char second[] = "Alth";
+    unsigned char delimiters[] = "\r\n";
+    unsigned char diagnostics[] = "hello\rcapabilities\nclients\0config\nversion\revidence\0";
+    unsigned char mixed[] = "health extra\0getsta";
+    unsigned char last[] = "tus D1\0health\n";
+
+    cm15a_encode_state_init(&state);
+    cm15a_encode_with_state(7, &state, first, sizeof(first) - 1);
+    cm15a_encode_with_state(7, &state, second, sizeof(second) - 1);
+    if (expect(!health_calls && !command_announcements, "partial health was classified"))
+        return 1;
+    cm15a_encode_with_state(7, &state, delimiters, sizeof(delimiters) - 1);
+    cm15a_encode_with_state(7, &state, diagnostics, sizeof(diagnostics) - 1);
+    if (expect(health_calls == 1 && !command_announcements, "diagnostic session announced"))
+        return 1;
+
+    cm15a_encode_with_state(7, &state, mixed, sizeof(mixed) - 1);
+    if (expect(health_calls == 2 && !command_announcements, "NUL framing or partial command"))
+        return 1;
+    cm15a_encode_with_state(7, &state, last, sizeof(last) - 1);
+    return expect(health_calls == 3 && command_announcements == 1,
+                  "mixed commands after NUL did not announce exactly once");
 }
 
 /* Release queued frames to the stub so usb_write_calls counts every x10_write. */
@@ -386,8 +427,8 @@ static int test_openremote_second_line_not_run(void) {
 }
 
 int main(void) {
-    if (test_rf_a2_on_cm19a_encoding() || test_invalid_rf_command_is_rejected() ||
-        test_golden_command_table() || test_write_failure_replies_with_error() ||
+    if (test_diagnostic_framing() || test_rf_a2_on_cm19a_encoding() ||
+        test_invalid_rf_command_is_rejected() || test_golden_command_table() || test_write_failure_replies_with_error() ||
         test_queue_full_replies_with_error() || test_openremote_second_line_not_run())
         return 1;
 

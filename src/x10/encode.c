@@ -637,6 +637,7 @@ static int processcommandline_impl(int fd, char *aLine) {
     strupper(aLine);
     dbprintf("%lu:%s\n", (unsigned long)strlen(aLine), aLine);
     if (strcmp(aLine, "<POLICY-FILE-REQUEST/>") == 0) {
+        announce_client_command(fd);
         if (openremote)
             return reject_command(fd, "unknown command");
         /* Yes, this sends the '\0' terminator which is required. */
@@ -644,6 +645,7 @@ static int processcommandline_impl(int fd, char *aLine) {
         return 0;
     }
     if (tokenize_command(aLine, &tokens) < 0) {
+        announce_client_command(fd);
         return reject_command(fd, "too many arguments");
     }
 
@@ -663,7 +665,11 @@ static int processcommandline_impl(int fd, char *aLine) {
             return mochad_diag_version(fd);
         } else if (strcmp(command, "EVIDENCE") == 0) {
             return mochad_diag_evidence(fd);
-        } else if (strcmp(command, "PL") == 0) {
+        }
+
+        /* Only a complete non-diagnostic command makes a short session visible. */
+        announce_client_command(fd);
+        if (strcmp(command, "PL") == 0) {
             /* Validate the whole line first; transmit nothing on any error. */
             int extcommand = 0, subcmd = 0, data = 0;
 
@@ -915,7 +921,7 @@ void cm15a_encode_with_state(int fd, cm15a_encode_state_t *state, unsigned char 
     dbprintf("remlen %lu\n", (unsigned long)state->remlen);
     hexdump(state->remainder, state->remlen);
 
-    /* Break the input stream into \n or \r terminated lines. The stream is not
+    /* Break the input stream into LF, CR or NUL terminated lines. The stream is not
      * guaranteed to end on a line boundary so there may be left over input
      * which must be processed the next time around.
      */

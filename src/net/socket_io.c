@@ -13,10 +13,18 @@
 
 #include "platform.h"
 
+static int client_is_short(const mochad_client_activity *activity, uint64_t now_ms) {
+    return now_ms >= activity->connected_ms &&
+           now_ms - activity->connected_ms < MOCHAD_CLIENT_SHORT_SESSION_MS;
+}
+
+int mochad_client_input_needs_announce(const mochad_client_activity *activity, int non_diagnostic,
+                                       uint64_t now_ms) {
+    return !activity->announced && (non_diagnostic || !client_is_short(activity, now_ms));
+}
+
 int mochad_client_disconnect_log_level(const mochad_client_activity *activity, uint64_t now_ms) {
-    /* Short, command-free connections are normally TCP health probes. */
-    if (activity->received_bytes == 0 && now_ms >= activity->connected_ms &&
-        now_ms - activity->connected_ms < 5000)
+    if (!activity->announced && client_is_short(activity, now_ms))
         return LOG_DEBUG;
     return LOG_NOTICE;
 }

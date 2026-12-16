@@ -40,6 +40,16 @@ entry should link to validation evidence when available.
   `full-libusb-build.sh` reused instead of rebuilding, and which failed to link
   against the real libusb. That build now also discards existing objects, so it
   describes a full libusb build rather than whatever ran before it.
+- The X10 ACK timeout now uses a monotonic deadline fixed at submit and checked
+  on every poll-loop iteration. Before, it ran only when `poll()` timed out, so
+  steady client or USB traffic could hold the write queue behind a lost ACK.
+- The poll loop no longer acts on stale `poll()` results for a client fd that was
+  closed and reused during the same iteration, and a client `read()` that
+  returns `EAGAIN`, `EWOULDBLOCK` or `EINTR` is retried instead of disconnecting
+  the client.
+- `accept()` failing with `EMFILE`, `ENFILE`, `ENOBUFS` or `ENOMEM` now pauses
+  that listener for about one second and rate-limits the log, instead of
+  spinning the poll loop. `ECONNABORTED`, `EINTR` and `EAGAIN` retry quietly.
 - USB claim failures now give platform-appropriate advice instead of pointing
   every reader at `ati_remote`, a Linux kernel module. A
   `LIBUSB_ERROR_NOT_SUPPORTED` from the kernel-driver check is also reported as

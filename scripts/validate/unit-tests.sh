@@ -120,6 +120,13 @@ echo "+ usb_endpoint_selection"
 "$BUILD_DIR/test_usb_endpoint_selection"
 
 echo
+echo "+ poll_policy"
+# shellcheck disable=SC2086
+"$CC" $CFLAGS tests/unit/test_poll_policy.c src/net/poll_policy.c \
+    -o "$BUILD_DIR/test_poll_policy" $LDFLAGS
+"$BUILD_DIR/test_poll_policy"
+
+echo
 echo "+ usb_recovery"
 # shellcheck disable=SC2086
 "$CC" $CFLAGS tests/unit/test_usb_recovery.c src/usb/usb_recovery.c \

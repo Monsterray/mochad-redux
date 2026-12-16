@@ -145,6 +145,7 @@ src/x10/decode.c
 src/x10/encode.c
 src/core/global.c
 src/x10/mochad_event.c
+src/net/poll_policy.c
 src/net/socket_io.c
 src/x10/x10state.c
 src/usb/usb_recovery.c
