@@ -428,8 +428,9 @@ static int test_openremote_second_line_not_run(void) {
 
 int main(void) {
     if (test_diagnostic_framing() || test_rf_a2_on_cm19a_encoding() ||
-        test_invalid_rf_command_is_rejected() || test_golden_command_table() || test_write_failure_replies_with_error() ||
-        test_queue_full_replies_with_error() || test_openremote_second_line_not_run())
+        test_invalid_rf_command_is_rejected() || test_golden_command_table() ||
+        test_write_failure_replies_with_error() || test_queue_full_replies_with_error() ||
+        test_openremote_second_line_not_run())
         return 1;
 
     puts("PASS: encode_rf");
