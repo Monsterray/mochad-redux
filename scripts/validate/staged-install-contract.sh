@@ -73,10 +73,25 @@ test -x "$dest_dir/usr/sbin/mochad-redux-setup" || {
     echo "FAIL: staged administration tool missing" >&2
     exit 1
 }
-test -f "$dest_dir/usr/share/mochad-redux/templates/mochad.service.in" || {
-    echo "FAIL: staged systemd template missing" >&2
+unit="$dest_dir/usr/share/mochad-redux/templates/mochad.service.in"
+while IFS= read -r directive; do
+    grep -Fxq "$directive" "$unit" || {
+        echo "FAIL: staged systemd template missing $directive" >&2
+        exit 1
+    }
+done <<'DIRECTIVES'
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+DeviceAllow=char-usb_device rw
+DIRECTIVES
+if grep -Eq '^[[:space:]]*PrivateDevices[[:space:]]*=' "$unit"; then
+    echo "FAIL: PrivateDevices would hide USB controllers" >&2
     exit 1
-}
+fi
 test -f "$dest_dir/usr/share/mochad-redux/templates/91-usb-x10-controllers.rules.in" || {
     echo "FAIL: staged udev template missing" >&2
     exit 1
