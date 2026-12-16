@@ -143,6 +143,7 @@ int libusb_release_interface(libusb_device_handle *devh,
         int interface_number);
 int libusb_attach_kernel_driver(libusb_device_handle *devh,
         int interface_number);
+int libusb_clear_halt(libusb_device_handle *devh, unsigned char endpoint);
 void libusb_close(libusb_device_handle *devh);
 void libusb_exit(libusb_context *ctx);
 

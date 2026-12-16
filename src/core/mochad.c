@@ -68,8 +68,6 @@
 #define CLIENT_WRITE_BUDGET_PER_LOOP (64U * 1024U)
 #define CLIENT_STALLED_TIMEOUT_SECONDS (30)
 #define X10_VENDOR_ID 0x0bc7
-#define CM15A_PRODUCT_ID 0x0001
-#define CM19A_PRODUCT_ID 0x0002
 
 static struct pollfd *Pollfds = NULL;
 static nfds_t PollfdCapacity = 0;
@@ -92,6 +90,7 @@ struct client_output_queue {
     size_t head;
     size_t len;
     time_t stalled_since;
+    uint64_t close_at_ms;
 };
 static struct client_output_queue Clientoutputs[MAXCLISOCKETS];
 static struct client_output_queue Clientxmloutputs[MAXCLISOCKETS];
@@ -135,6 +134,7 @@ static unsigned long UsbAckReceivedCount = 0;
 static unsigned long UsbAckTimeoutCount = 0;
 static unsigned long UsbUnexpectedOneByteCount = 0;
 static mochad_usb_recovery UsbRecovery;
+static int ClearHaltOnRelease = 0;
 static uint16_t ActiveProductId = 0;
 static int UsbDetachStarted = 0;
 static uint64_t UsbDetachDeadlineMs = 0;
@@ -160,6 +160,7 @@ static int set_fd_nonblocking(int fd);
 static uint64_t monotonic_ms(void);
 
 static void client_output_init(struct client_output_queue *queue) {
+    queue->close_at_ms = 0;
     queue->head = 0;
     queue->len = 0;
     queue->stalled_since = 0;
@@ -318,6 +319,8 @@ static void maybe_finish_x10_transmit(void) {
 static void fill_diag_runtime(mochad_diag_runtime *runtime) {
     runtime->uptime_seconds = uptime_seconds();
     runtime->usb_connected = usb_connected();
+    runtime->usb_recovering =
+        UsbRecovery.state != MOCHAD_USB_READY && UsbRecovery.state != MOCHAD_USB_DISCONNECTED;
     runtime->controller = controller_model();
     runtime->endpoints_ready = endpoints_ready();
     runtime->transfers_ready = transfers_ready();
@@ -405,31 +408,12 @@ static int xmlclient(int fd) {
     return 0;
 }
 
-/* Return 0 if the socket fd is not an OpenRemote 2.0 client.
- * Else return 1. OR clients connect to OpenRemotePort, default 1101, so that is
- * used.
- *
- */
 int or20client(int fd) {
-    struct sockaddr_storage locl;
-    socklen_t locllen;
-    unsigned short port;
-
-    locllen = sizeof(locl);
-    if (getsockname(fd, (struct sockaddr *)&locl, &locllen) < 0) {
-        dbprintf("getsockname -1/%d\n", errno);
-        return 0;
+    for (int i = 0; i < MAXCLISOCKETS; i++) {
+        if (fd >= 0 && Clientor20socks[i].fd == fd)
+            return 1;
     }
-    if (locl.ss_family == AF_INET) {
-        port = ntohs(((struct sockaddr_in *)&locl)->sin_port);
-    } else if (locl.ss_family == AF_INET6) {
-        port = ntohs(((struct sockaddr_in6 *)&locl)->sin6_port);
-    } else {
-        dbprintf("locl family %d\n", locl.ss_family);
-        return 0;
-    }
-    dbprintf("locl port %d\n", port);
-    return (port == OpenRemotePort);
+    return 0;
 }
 
 /*
@@ -465,8 +449,12 @@ int sockprintf(int fd, const char *fmt, ...) {
 
     buflen = prefix_len + (size_t)body_len;
     if (fd != -1) {
-        if (buflen > 0 && xmlclient(fd) && (aLine[buflen - 1] == '\n')) {
-            aLine[buflen - 1] = '\0';
+        if (xmlclient(fd)) {
+            /* Legacy replies can end in LF CR as well as a single LF. */
+            if (buflen >= 2 && aLine[buflen - 2] == '\n' && aLine[buflen - 1] == '\r')
+                buflen--;
+            if (buflen > 0 && aLine[buflen - 1] == '\n')
+                aLine[buflen - 1] = '\0';
         }
         return queue_client_bytes(fd, aLine, buflen);
     }
@@ -778,6 +766,8 @@ static int queue_client_bytes(int fd, const void *buffer, size_t length) {
 }
 
 static int flush_client_output(int fd, struct client_output_queue *queue, size_t *write_budget) {
+    int close_after_flush = queue->close_at_ms != 0;
+
     while (queue->len > 0 && *write_budget > 0) {
         const unsigned char *chunk;
         size_t available;
@@ -820,10 +810,13 @@ static int flush_client_output(int fd, struct client_output_queue *queue, size_t
         *write_budget -= (size_t)written;
     }
 
+    if (close_after_flush && queue->len == 0)
+        del_client(fd);
     return 0;
 }
 
 static void disconnect_stalled_clients(time_t now) {
+    uint64_t now_ms = monotonic_ms();
     int i;
 
     for (i = 0; i < MAXCLISOCKETS; i++) {
@@ -843,9 +836,8 @@ static void disconnect_stalled_clients(time_t now) {
                    Clientxmlids[i], Clientxmlsocks[i].fd, CLIENT_STALLED_TIMEOUT_SECONDS);
             del_client(Clientxmlsocks[i].fd);
         }
-        if (Clientor20socks[i].fd != -1 && Clientor20outputs[i].len > 0 &&
-            Clientor20outputs[i].stalled_since != 0 &&
-            now - Clientor20outputs[i].stalled_since >= CLIENT_STALLED_TIMEOUT_SECONDS) {
+        if (Clientor20socks[i].fd != -1 && Clientor20outputs[i].close_at_ms != 0 &&
+            now_ms >= Clientor20outputs[i].close_at_ms) {
             syslog(LOG_INFO,
                    "[CLIENT] output stalled client_id=%u type=openremote fd=%d seconds=%d; "
                    "disconnecting",
@@ -975,9 +967,18 @@ static int copy_clients(struct pollfd *Clients) {
             *Clients++ = Clientxmlsocks[i];
         }
         if (Clientor20socks[i].fd != -1) {
+            struct pollfd *entry = Clients;
             Clientor20socks[i].events = POLLIN | (Clientor20outputs[i].len > 0 ? POLLOUT : 0);
             *ids++ = Clientor20ids[i];
             *Clients++ = Clientor20socks[i];
+            if (Clientor20states[i].finished) {
+                struct client_output_queue *queue = &Clientor20outputs[i];
+                /* Only the first command runs. Bound the entire drain, even
+                 * when the socket never becomes writable. */
+                entry->events = POLLOUT;
+                if (queue->close_at_ms == 0)
+                    queue->close_at_ms = monotonic_ms() + CLIENT_STALLED_TIMEOUT_SECONDS * 1000U;
+            }
         }
     }
     dbprintf("copy_clients %d\n", NClients + NxmlClients + Nor20Clients);
@@ -1070,10 +1071,6 @@ static const char *controller_model_from_product(uint16_t product_id) {
     }
 }
 
-static int product_is_cm1x(uint16_t product_id) {
-    return product_id == CM15A_PRODUCT_ID || product_id == CM19A_PRODUCT_ID;
-}
-
 #ifdef MOCHAD_HAVE_LIBUSB_HOTPLUG
 static const char *hotplug_event_name(libusb_hotplug_event event) {
     switch (event) {
@@ -1159,6 +1156,9 @@ static void register_usb_hotplug_monitor(void) {
 static void cleanup_usb_hotplug_monitor(void) {}
 #endif
 
+/* Preserve the first failure and keep repeated attach attempts at DEBUG. */
+static int attach_log_level(int level) { return UsbRecovery.retry_count ? LOG_DEBUG : level; }
+
 /*
 ** Find CM15A or CM19A. The EU versions (CM15Pro and CM19Pro) have the same
 ** vendor and product IDs, respectively.
@@ -1178,15 +1178,17 @@ static int find_cm15a(struct libusb_device_handle **devhptr, uint16_t expected_p
             Cm19a = 1;
     }
     if (!*devhptr) {
-        syslog(LEVEL, "[USB] CM15A/CM19A not found; in Docker, verify /dev/bus/usb is mapped "
-                      "and the container has USB permissions");
+        syslog(attach_log_level(LEVEL),
+               "[USB] CM15A/CM19A not found; in Docker, verify /dev/bus/usb is mapped "
+               "and the container has USB permissions");
         return -EIO;
     }
-    syslog(LOG_NOTICE, "[USB] controller candidate found model=%s", (Cm19a) ? "CM19A" : "CM15A");
+    syslog(attach_log_level(LOG_NOTICE), "[USB] controller candidate found model=%s",
+           (Cm19a) ? "CM19A" : "CM15A");
 
     r = libusb_set_auto_detach_kernel_driver(*devhptr, 1);
     if (r == 0) {
-        syslog(LOG_NOTICE, "[USB] automatic kernel driver detach enabled");
+        syslog(attach_log_level(LOG_NOTICE), "[USB] automatic kernel driver detach enabled");
     } else {
         syslog(LOG_DEBUG, "[USB] automatic kernel driver detach unavailable rc=%d error=%s", r,
                usb_error_name(r));
@@ -1194,11 +1196,12 @@ static int find_cm15a(struct libusb_device_handle **devhptr, uint16_t expected_p
 
     r = libusb_claim_interface(*devhptr, 0);
     if (r == 0) {
-        syslog(LOG_NOTICE, "[USB] controller found model=%s", (Cm19a) ? "CM19A" : "CM15A");
+        syslog(attach_log_level(LOG_NOTICE), "[USB] controller found model=%s",
+               (Cm19a) ? "CM19A" : "CM15A");
         return 0;
     }
-    syslog(LEVEL, "[USB] claim interface failed rc=%d error=%s; %s", r, usb_error_name(r),
-           usb_claim_hint());
+    syslog(attach_log_level(LEVEL), "[USB] claim interface failed rc=%d error=%s; %s", r,
+           usb_error_name(r), usb_claim_hint());
 
     /* Only Linux has a kernel driver to take the device away from, so
      * LIBUSB_ERROR_NOT_SUPPORTED here is the platform answering "there is
@@ -1209,19 +1212,20 @@ static int find_cm15a(struct libusb_device_handle **devhptr, uint16_t expected_p
      */
     r = libusb_kernel_driver_active(*devhptr, 0);
     if (r == LIBUSB_ERROR_NOT_SUPPORTED) {
-        syslog(LEVEL,
+        syslog(attach_log_level(LEVEL),
                "[USB] this platform has no kernel driver to detach; the claim failure above is "
                "the whole story");
         goto fail;
     }
     if (r < 0) {
-        syslog(LEVEL, "[USB] kernel driver check failed rc=%d error=%s", r, usb_error_name(r));
+        syslog(attach_log_level(LEVEL), "[USB] kernel driver check failed rc=%d error=%s", r,
+               usb_error_name(r));
         goto fail;
     }
-    syslog(LOG_NOTICE, "[USB] kernel driver active=%d; trying detach", r);
+    syslog(attach_log_level(LOG_NOTICE), "[USB] kernel driver active=%d; trying detach", r);
     r = libusb_detach_kernel_driver(*devhptr, 0);
     if (r < 0) {
-        syslog(LEVEL,
+        syslog(attach_log_level(LEVEL),
                "[USB] kernel driver detach failed rc=%d error=%s; check drivers such as ati_remote",
                r, usb_error_name(r));
         goto fail;
@@ -1229,11 +1233,12 @@ static int find_cm15a(struct libusb_device_handle **devhptr, uint16_t expected_p
     Reattach = 1;
     r = libusb_claim_interface(*devhptr, 0);
     if (r < 0) {
-        syslog(LEVEL, "[USB] claim interface failed after detach rc=%d error=%s", r,
-               usb_error_name(r));
+        syslog(attach_log_level(LEVEL), "[USB] claim interface failed after detach rc=%d error=%s",
+               r, usb_error_name(r));
         goto fail;
     }
-    syslog(LOG_NOTICE, "[USB] controller found model=%s", (Cm19a) ? "CM19A" : "CM15A");
+    syslog(attach_log_level(LOG_NOTICE), "[USB] controller found model=%s",
+           (Cm19a) ? "CM19A" : "CM15A");
     return 0;
 
 fail:
@@ -1261,23 +1266,25 @@ static int get_endpoint_address(libusb_device_handle *devh, uint8_t *inendpt, ui
 
     uDevice = libusb_get_device(devh);
     if (!uDevice) {
-        syslog(LEVEL, "[USB] controller device lookup failed");
+        syslog(attach_log_level(LEVEL), "[USB] controller device lookup failed");
         return -ENODEV;
     }
     r = libusb_get_device_descriptor(uDevice, &desc);
     if (r < 0) {
-        syslog(LEVEL, "[USB] device descriptor lookup failed rc=%d error=%s", r, usb_error_name(r));
+        syslog(attach_log_level(LEVEL), "[USB] device descriptor lookup failed rc=%d error=%s", r,
+               usb_error_name(r));
         return r;
     }
 
     r = libusb_get_active_config_descriptor(uDevice, &config);
     if (r < 0) {
-        syslog(LEVEL, "[USB] active configuration descriptor lookup failed rc=%d error=%s", r,
+        syslog(attach_log_level(LEVEL),
+               "[USB] active configuration descriptor lookup failed rc=%d error=%s", r,
                usb_error_name(r));
         return r;
     }
     if (!config) {
-        syslog(LEVEL, "[USB] active configuration descriptor missing");
+        syslog(attach_log_level(LEVEL), "[USB] active configuration descriptor missing");
         return -ENODEV;
     }
     r = mochad_select_interrupt_endpoints(config, 0, 0, sizeof(IntrInBuf), sizeof(IntrOutBuf),
@@ -1285,13 +1292,13 @@ static int get_endpoint_address(libusb_device_handle *devh, uint8_t *inendpt, ui
     libusb_free_config_descriptor(config);
 
     if (r < 0) {
-        syslog(LEVEL,
+        syslog(attach_log_level(LEVEL),
                "[USB] interrupt endpoint discovery failed interface=0 altsetting=0 rc=%d error=%s "
                "in=0x%02X out=0x%02X",
                r, usb_error_name(r), *inendpt, *outendpt);
         return r;
     }
-    syslog(LOG_NOTICE,
+    syslog(attach_log_level(LOG_NOTICE),
            "[USB] interrupt endpoints selected in=0x%02X in_packet=%u out=0x%02X out_packet=%u",
            *inendpt, in_packet_size, *outendpt, out_packet_size);
     return 0;
@@ -1512,6 +1519,20 @@ static int combined_poll_timeout_ms(int x10_timeout_ms) {
     struct timeval usb_timeout;
     int usb_timeout_ms;
 
+    /* An idle daemon can otherwise block forever on a non-reading peer.
+     * An active X10 timer already wakes poll within two seconds. */
+    if (x10_timeout_ms < 0 && Nor20Clients > 0) {
+        uint64_t now = monotonic_ms();
+        for (int i = 0; i < MAXCLISOCKETS; i++) {
+            uint64_t deadline = Clientor20outputs[i].close_at_ms;
+            if (deadline == 0)
+                continue;
+            int remaining = deadline > now ? (int)(deadline - now) : 0;
+            if (x10_timeout_ms < 0 || remaining < x10_timeout_ms)
+                x10_timeout_ms = remaining;
+        }
+    }
+
     if (libusb_get_next_timeout(UsbCtx, &usb_timeout) != 1)
         return x10_timeout_ms;
 
@@ -1527,12 +1548,31 @@ static int ensure_main_poll_capacity(nfds_t needed) {
     return ensure_pollfd_capacity(&Pollfds, &PollfdCapacity, needed);
 }
 
+/*
+ * A transfer failed for a reason other than disconnect. Detach, clear the
+ * endpoint halt, and reattach. After a bounded run of failures with no good
+ * transfer in between, exit so the service manager restarts the daemon.
+ */
+static void usb_transfer_failed(const char *what, int status) {
+    if (mochad_usb_recovery_transfer_error(&UsbRecovery, ActiveProductId)) {
+        ClearHaltOnRelease = 1;
+        syslog(LOG_WARNING, "[USB] %s transfer failed status=%d; recovering controller (%u/%u)",
+               what, status, UsbRecovery.transfer_errors, USB_TRANSFER_ERROR_LIMIT);
+        return;
+    }
+    syslog(LEVEL, "[USB] %s transfer failed status=%d; recovery budget spent, shutting down", what,
+           status);
+    Do_exit = 2;
+}
+
 static void IntrOut_cb(struct libusb_transfer *transfer) {
     IntrOut_submitted = 0;
     IntrOut_canceling = 0;
 
     if (transfer->status == LIBUSB_TRANSFER_COMPLETED) {
         dbprintf("IntrOut callback len %d\n", transfer->actual_length);
+        if (mochad_usb_recovery_ready(&UsbRecovery))
+            mochad_usb_recovery_transfer_ok(&UsbRecovery);
         IntrOut_completed = 1;
         UsbOutCompletedCount++;
         mochad_transport_evidence_usb_completed();
@@ -1565,10 +1605,11 @@ static void IntrOut_cb(struct libusb_transfer *transfer) {
     IntrOut_completed = 1;
     mochad_transport_evidence_usb_failed(transfer->status);
     mochad_transport_evidence_attempt_terminal("failed", transfer_status_name(transfer->status));
-    Do_exit = 2;
+    usb_transfer_failed("output", transfer->status);
 }
 
 static void IntrIn_cb(struct libusb_transfer *transfer) {
+    int canceling = IntrIn_canceling;
     int r;
 
 #if 0
@@ -1576,13 +1617,12 @@ static void IntrIn_cb(struct libusb_transfer *transfer) {
 #endif
 
     IntrIn_submitted = 0;
+    IntrIn_canceling = 0;
 
     if (transfer->status == LIBUSB_TRANSFER_CANCELLED) {
-        IntrIn_canceling = 0;
         syslog(LOG_NOTICE, "[USB] interrupt input transfer cancelled");
         return;
     }
-    IntrIn_canceling = 0;
 
     if (transfer->status == LIBUSB_TRANSFER_NO_DEVICE) {
         syslog(LOG_NOTICE, "[USB] interrupt input transfer lost controller");
@@ -1593,10 +1633,9 @@ static void IntrIn_cb(struct libusb_transfer *transfer) {
     if (transfer->status != LIBUSB_TRANSFER_COMPLETED) {
         syslog(LEVEL, "[USB] interrupt input transfer failed status=%s(%d)",
                transfer_status_name(transfer->status), transfer->status);
-        Do_exit = 2;
+        usb_transfer_failed("input", transfer->status);
         return;
     }
-
     /* dbprintf("IntrIn callback len %d ", transfer->actual_length); */
     /* hexdump(transfer->buffer, transfer->actual_length); */
 
@@ -1623,7 +1662,7 @@ static void IntrIn_cb(struct libusb_transfer *transfer) {
 #else
     cm15a_decode(-1, transfer->buffer, transfer->actual_length);
 #endif
-    if (Do_exit)
+    if (Do_exit || !mochad_usb_recovery_can_resubmit(&UsbRecovery, canceling))
         return;
 
     r = libusb_submit_transfer(IntrIn_transfer);
@@ -1633,27 +1672,27 @@ static void IntrIn_cb(struct libusb_transfer *transfer) {
             mochad_usb_recovery_removed(&UsbRecovery, ActiveProductId);
             return;
         }
-        syslog(LEVEL,
-               "[USB] interrupt input transfer resubmit failed rc=%d error=%s; shutting down", r,
+        syslog(LEVEL, "[USB] interrupt input transfer resubmit failed rc=%d error=%s", r,
                usb_error_name(r));
-        Do_exit = 2;
+        usb_transfer_failed("input resubmit", r);
         return;
     }
     IntrIn_submitted = 1;
+    mochad_usb_recovery_transfer_ok(&UsbRecovery);
 }
 
 static int start_transfers(void) {
     int r;
 
     if (IntrIn_submitted) {
-        syslog(LEVEL, "[USB] interrupt input transfer already active");
+        syslog(attach_log_level(LEVEL), "[USB] interrupt input transfer already active");
         return -EBUSY;
     }
 
     r = libusb_submit_transfer(IntrIn_transfer);
     if (r < 0) {
         syslog(
-            LEVEL,
+            attach_log_level(LEVEL),
             "[USB] interrupt input transfer submit failed rc=%d error=%s; controller is not ready",
             r, usb_error_name(r));
         return r;
@@ -1672,7 +1711,7 @@ static int do_init(void) {
 static int alloc_transfers(void) {
     IntrIn_transfer = libusb_alloc_transfer(0);
     if (!IntrIn_transfer) {
-        syslog(LEVEL, "[USB] interrupt input transfer allocation failed");
+        syslog(attach_log_level(LEVEL), "[USB] interrupt input transfer allocation failed");
         return -ENOMEM;
     }
     libusb_fill_interrupt_transfer(IntrIn_transfer, Devh, InEndpoint, IntrInBuf, sizeof(IntrInBuf),
@@ -1680,7 +1719,7 @@ static int alloc_transfers(void) {
 
     IntrOut_transfer = libusb_alloc_transfer(0);
     if (!IntrOut_transfer) {
-        syslog(LEVEL, "[USB] interrupt output transfer allocation failed");
+        syslog(attach_log_level(LEVEL), "[USB] interrupt output transfer allocation failed");
         free_transfer_if_inactive("input", &IntrIn_transfer, IntrIn_submitted, IntrIn_canceling);
         return -ENOMEM;
     }
@@ -1757,6 +1796,14 @@ static void release_controller_handle(const char *context) {
     if (Devh == NULL)
         return;
 
+    if (ClearHaltOnRelease) {
+        /* Best effort: a stalled endpoint stays halted until cleared. */
+        ClearHaltOnRelease = 0;
+        if (InEndpoint)
+            libusb_clear_halt(Devh, InEndpoint);
+        if (OutEndpoint)
+            libusb_clear_halt(Devh, OutEndpoint);
+    }
     release_result = libusb_release_interface(Devh, 0);
     if (release_result < 0 && release_result != LIBUSB_ERROR_NO_DEVICE) {
         syslog(LEVEL, "[USB] interface release failed context=%s rc=%d error=%s", context,
@@ -1784,13 +1831,12 @@ static void cleanup_unsubmitted_controller(void) {
 static int attach_controller(uint16_t expected_product) {
     int r;
 
-    syslog(LOG_NOTICE, "[USB] opening controller expected_model=%s",
+    syslog(attach_log_level(LOG_NOTICE), "[USB] opening controller expected_model=%s",
            expected_product ? controller_model_from_product(expected_product) : "CM15A/CM19A");
     r = find_cm15a(&Devh, expected_product);
     if (r < 0)
         return r;
 
-    ActiveProductId = Cm19a ? CM19A_PRODUCT_ID : CM15A_PRODUCT_ID;
     r = get_endpoint_address(Devh, &InEndpoint, &OutEndpoint);
     if (r < 0)
         goto fail;
@@ -1807,6 +1853,7 @@ static int attach_controller(uint16_t expected_product) {
     if (r < 0)
         goto fail;
 
+    ActiveProductId = Cm19a ? CM19A_PRODUCT_ID : CM15A_PRODUCT_ID;
     syslog(LOG_NOTICE, "[USB] controller attached model=%s in=0x%02X out=0x%02X",
            controller_model_from_product(ActiveProductId), InEndpoint, OutEndpoint);
     return 0;
@@ -1859,6 +1906,14 @@ static int detach_disconnected_controller(void) {
     return 0;
 }
 
+static int usb_hotplug_active(void) {
+#ifdef MOCHAD_HAVE_LIBUSB_HOTPLUG
+    return HotplugRegistered;
+#else
+    return 0;
+#endif
+}
+
 static void process_usb_recovery(void) {
     mochad_usb_recovery_action action;
     uint64_t now_ms = monotonic_ms();
@@ -1875,17 +1930,13 @@ static void process_usb_recovery(void) {
         return;
 
     r = attach_controller(UsbRecovery.expected_product);
-    mochad_usb_recovery_attach_result(&UsbRecovery, r == 0, now_ms);
+    mochad_usb_recovery_attach_result(&UsbRecovery, r == 0 ? ActiveProductId : 0, now_ms);
     if (r < 0) {
-        if (mochad_usb_recovery_retrying(&UsbRecovery)) {
-            syslog(LOG_INFO, "[USB] controller recovery deferred rc=%d error=%s retry_ms=500", r,
-                   usb_error_name(r));
-        } else {
-            syslog(LEVEL,
-                   "[USB] controller recovery retry limit reached rc=%d error=%s; waiting for a "
-                   "new arrival event",
-                   r, usb_error_name(r));
-        }
+        /* Log the state change once; later retries stay at debug level. */
+        syslog(UsbRecovery.retry_count == 1 ? LOG_NOTICE : LOG_DEBUG,
+               "[USB] controller recovery deferred rc=%d error=%s attempt=%u next_retry_ms=%u", r,
+               usb_error_name(r), UsbRecovery.retry_count,
+               mochad_usb_recovery_backoff_ms(UsbRecovery.retry_count));
         return;
     }
 
@@ -2098,25 +2149,20 @@ static int mydaemon(void) {
     mochad_usb_recovery_init(&UsbRecovery, 0, 0);
     register_usb_hotplug_monitor();
 
-#if 0
-    /* This function is not available in older versions of libusb-1.0 */
-    r = libusb_pollfds_handle_timeouts(UsbCtx);
-    if (!r) {
-        dbprintf("poll timeout required %d\n", r);
-        goto out;
-    }
-#endif
     syslog(LOG_NOTICE, "[USB] looking for CM15A/CM19A controller");
+    mochad_usb_recovery_set_polling(&UsbRecovery, !usb_hotplug_active());
     r = attach_controller(0);
     if (r < 0) {
-        syslog(LEVEL, "[USB] could not open CM15A/CM19A rc=%d error=%s; %s", r, usb_error_name(r),
-               usb_claim_hint());
-        dbprintf("Could not find/open CM15A/CM19A %d\n", r);
-        goto out;
+        /* Stay up: serve TCP, report usb_connected=false, retry with backoff. */
+        syslog(LOG_WARNING,
+               "[USB] no CM15A/CM19A controller at startup rc=%d error=%s; %s; will keep retrying",
+               r, usb_error_name(r), usb_claim_hint());
+        mochad_usb_recovery_attach_result(&UsbRecovery, 0, monotonic_ms());
+    } else {
+        mochad_usb_recovery_attach_result(&UsbRecovery, ActiveProductId, monotonic_ms());
+        syslog(LOG_NOTICE, "[USB] controller initialized");
+        syslog(LOG_NOTICE, "[USB] transfers started");
     }
-    mochad_usb_recovery_init(&UsbRecovery, ActiveProductId, 1);
-    syslog(LOG_NOTICE, "[USB] controller initialized");
-    syslog(LOG_NOTICE, "[USB] transfers started");
 
     /* Ignore SIGPIPE before the first listener exists.  On Linux every send()
      * carries MSG_NOSIGNAL, but that flag is absent on macOS and the BSDs,
@@ -2153,7 +2199,8 @@ static int mydaemon(void) {
         goto out_deinit;
     memset(&timeout, 0, sizeof(timeout));
 
-    initialize_attached_controller();
+    if (mochad_usb_recovery_ready(&UsbRecovery))
+        initialize_attached_controller();
 
     /**** sockets ****/
     listenfd = create_listener("main", ServerPort);
@@ -2403,7 +2450,6 @@ out_deinit:
     free_transfer_if_inactive("output", &IntrOut_transfer, IntrOut_submitted, IntrOut_canceling);
     release_controller_handle("shutdown");
     clear_controller_resources();
-out:
     cleanup_usb_hotplug_monitor();
     if (UsbCtx) {
         libusb_exit(UsbCtx);

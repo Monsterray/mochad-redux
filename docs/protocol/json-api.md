@@ -307,6 +307,8 @@ The response should be concise and operationally useful:
 {
   "ok": true,
   "uptime_seconds": 123,
+  "ready": true,
+  "usb_state": "ready",
   "usb_connected": true,
   "controller": "CM19A",
   "endpoints_ready": true,
@@ -317,6 +319,13 @@ The response should be concise and operationally useful:
   }
 }
 ```
+
+`ok` means the daemon answered. It does not mean the controller is usable.
+`ready` is true only when `usb_connected`, `endpoints_ready`, and
+`transfers_ready` are all true. `usb_state` is `ready`, `recovering` (USB
+detach/attach or retry in progress, or connected but not yet ready), or
+`disconnected`. Consumers that decide whether to send commands must use
+`ready` or `usb_state`, not `ok`.
 
 ### `mochad.capabilities.get`
 

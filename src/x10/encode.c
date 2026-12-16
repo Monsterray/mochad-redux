@@ -329,16 +329,34 @@ static int getrffunc(command_tokens_t *tokens, int rf8bitaddr) {
         return -1;
 }
 
-static int getparam(command_tokens_t *tokens) {
-    char *param;
-    int value;
+/* Optional numeric argument. Absent: *value = fallback, return 0.
+ * Present but not a number in 0..255: return -1 so the caller rejects the line.
+ */
+static int getparam_optional(command_tokens_t *tokens, int *value, int fallback) {
+    char *param = next_token(tokens);
 
-    param = next_token(tokens);
-    if (!param)
+    if (param == NULL) {
+        *value = fallback;
+        return 0;
+    }
+    return parse_decimal_int(param, 0, 255, value);
+}
+
+/* Error replies. Rejected lines transmit nothing; failed lines were valid but
+ * the controller write queue refused them (queue full, no controller). */
+static int reject_command(int fd, const char *reason) {
+    sockprintf(fd, "Invalid command: %s\n\r", reason);
+    return -1;
+}
+
+static int tx_result(int fd, int result) {
+    if (result < 0) {
+        sockprintf(fd, "Command failed: controller write failed\n\r");
         return -1;
-    if (parse_decimal_int(param, 0, 255, &value) < 0)
-        return -1;
-    return value;
+    }
+    if (or20client(fd))
+        statusprintf(fd, "ok\n\r");
+    return 0;
 }
 
 static int ishouse(char h) { return ((h >= 'A') && (h <= 'P')); }
@@ -443,112 +461,58 @@ static unsigned short gethousecodes(command_tokens_t *tokens) {
  *     bits 7..4    house code
  *     bits 3..0    unit code
  */
-static int pl_tx_houseunit(int fd, int house, int unit) {
-    char unsigned buf[4];
+/* A synthetic Tx reports queue acceptance, before USB completion or ACK.
+ * Keep the decoder's receive layout separate from the controller's wire bytes. */
+static int write_pl(unsigned char *wire, size_t len, unsigned char *decoded) {
+    int result = x10_write(wire, len);
 
-    (void)fd;
-
-    /* Make buffer as if received so decoder prints */
-    buf[0] = 0x00;
-    buf[1] = 0x02;
-    buf[2] = 0x00;
-    buf[3] = x10housecode[house] << 4 | x10housecode[unit];
-    cm15a_decode_plc(-1, buf, sizeof(buf));
-
-    /* Transmit only requires last 2 bytes and first byte must be 0x04 */
-    buf[2] = 0x04;
-    return x10_write(buf + 2, 2);
+    if (result >= 0)
+        cm15a_decode_plc(-1, decoded, len + 2);
+    return result;
 }
 
-/* Extended code 1 */
-static int pl_tx_extended_code_1(int fd, int house, int unit, int command, int subcmd, int param) {
-    unsigned char buf[7];
-    size_t nbuf;
-    unsigned char *xmitptr;
+static int pl_tx_houseunit(int house, int unit) {
+    unsigned char code = x10housecode[house] << 4 | x10housecode[unit];
+    unsigned char decoded[] = {0, 2, 0x00, code};
+    unsigned char wire[] = {0x04, code};
 
-    dbprintf("%s(%d,%d,%d,%d,%d,%d)\n", __func__, fd, house, unit, command, subcmd, param);
-    /* Make buffer as if received so decoder prints */
-    buf[0] = 0x00;
-    buf[1] = 0x05;
-    buf[2] = 0x07;
-    nbuf = 7; /* Decode 7 bytes */
-    buf[3] = (x10housecode[house] << 4) | 0x7;
-    buf[4] = x10housecode[unit]; /* unit code */
-    buf[5] = param & 0xFF;
-    buf[6] = ((command & 0x0F) << 4) | (subcmd & 0x0F);
-    xmitptr = &buf[2];
-    cm15a_decode_plc(-1, buf, nbuf);
-    dbprintf("decoded PLC buffer len %d\n", nbuf);
-    hexdump(buf, nbuf);
-
-    /* Transmit only requires last 5 bytes */
-    hexdump(xmitptr, 5);
-    return x10_write(xmitptr, 5);
+    return write_pl(wire, sizeof(wire), decoded);
 }
 
-static int pl_tx_housefunc(int fd, int house, int func, int param) {
-    unsigned char buf[7];
-    int dims;
-    size_t nbuf;
-    unsigned char *xmitptr;
+static int pl_tx_extended_code_1(int house, int unit, int command, int subcmd, int param) {
+    unsigned char buf[] = {0,
+                           5,
+                           0x07,
+                           (x10housecode[house] << 4) | 0x07,
+                           x10housecode[unit],
+                           param & 0xff,
+                           ((command & 0x0f) << 4) | (subcmd & 0x0f)};
 
-    dbprintf("%s(%d,%d,%d,%d)\n", __func__, fd, house, func, param);
-    /* Make buffer as if received so decoder prints */
-    buf[0] = 0x00;
-    switch (func) {
-    case FUNC_DIM:
-    case FUNC_BRIGHT:
-        buf[1] = 0x03;
-        nbuf = 5; /* Decode 5 bytes */
-        buf[2] = 0x02;
-        dims = ((param & 0x1F) << 3);
-        buf[3] = dims | 0x01;
-        buf[4] = x10housecode[house] << 4 | func;
-        xmitptr = &buf[2];
-        cm15a_decode_plc(-1, buf, nbuf);
-        dbprintf("decoded PLC buffer len %d\n", nbuf);
-        hexdump(buf, nbuf);
+    return write_pl(buf + 2, sizeof(buf) - 2, buf);
+}
 
-        /* Transmit using the 0x06 prefix just like AHP */
-        /* The remaining two bytes are reversed */
-        *xmitptr++ = 0x06;
-        *xmitptr = *(xmitptr + 1);
-        xmitptr++;
-        *xmitptr = 0x06 | dims;
-        hexdump(xmitptr - 2, 3);
-        return x10_write(xmitptr - 2, 3);
-    case FUNC_EXTENDED_DIM:
-        buf[1] = 0x05;
-        buf[2] = 0x07;
-        nbuf = 7; /* Decode 7 bytes */
-        buf[3] = x10housecode[house] << 4 | 0x7;
-        buf[4] = 0x02; /* 2 data bytes follow */
-        dims = param & 0xFF;
-        buf[5] = dims;
-        buf[6] = 0x31; /* Dim/Bright */
-        xmitptr = &buf[2];
-        cm15a_decode_plc(-1, buf, nbuf);
-        dbprintf("decoded PLC buffer len %d\n", nbuf);
-        hexdump(buf, nbuf);
+static int pl_tx_housefunc(int house, int func, int param) {
+    unsigned char code = x10housecode[house] << 4 | func;
 
-        /* Transmit only requires last 5 bytes */
-        hexdump(xmitptr, 5);
-        return x10_write(xmitptr, 5);
-    default:
-        buf[1] = 0x02;
-        nbuf = 4; /* Decode 4 bytes */
-        buf[2] = 0x01;
-        buf[3] = x10housecode[house] << 4 | func;
-        xmitptr = &buf[2];
-        cm15a_decode_plc(-1, buf, nbuf);
-        dbprintf("decoded PLC buffer len %d\n", nbuf);
-        hexdump(buf, nbuf);
+    if (func == FUNC_DIM || func == FUNC_BRIGHT) {
+        unsigned char dims = (param & 0x1f) << 3;
+        unsigned char decoded[] = {0, 3, 0x02, dims | 0x01, code};
+        unsigned char wire[] = {0x06, code, dims | 0x06};
 
-        /* Transmit only requires last 2 bytes */
-        *xmitptr = 0x06;
-        hexdump(xmitptr, 2);
-        return x10_write(xmitptr, 2);
+        return write_pl(wire, sizeof(wire), decoded);
     }
+    unsigned char decoded[] = {0, 2, 0x01, code};
+    unsigned char wire[] = {0x06, code};
+
+    return write_pl(wire, sizeof(wire), decoded);
+}
+
+static int write_rf(unsigned char *buf, unsigned int len) {
+    int result = Cm19a ? x10_write(buf + 1, len - 1) : x10_write(buf, len);
+
+    if (result >= 0)
+        cm15a_decode_rf(-1, buf, len);
+    return result;
 }
 
 /*
@@ -583,11 +547,7 @@ static int rfsec_tx(int fd, int rf8bitaddr, unsigned long rfaddr, int func) {
         *p++ = rfaddr ^ 0x0f;
         *p++ = func;
         *p = ~func;
-        cm15a_decode_rf(-1, buf, 6);
-        if (Cm19a)
-            return x10_write(buf + 1, 5);
-        else
-            return x10_write(buf, 6);
+        return write_rf(buf, 6);
     } else {
         *p++ = 0x29;
         addr1 = rfaddr >> 16;
@@ -597,11 +557,7 @@ static int rfsec_tx(int fd, int rf8bitaddr, unsigned long rfaddr, int func) {
         *p++ = ~func;
         *p++ = rfaddr >> 8;
         *p = rfaddr;
-        cm15a_decode_rf(-1, buf, 8);
-        if (Cm19a)
-            return x10_write(buf + 1, 7);
-        else
-            return x10_write(buf, 8);
+        return write_rf(buf, 8);
     }
 }
 
@@ -653,11 +609,7 @@ static int rf_tx_houseunitfunc(int fd, int house, int unit, int func) {
     buf[3] = ~buf[2]; // add check bytes
     buf[5] = ~buf[4];
 
-    cm15a_decode_rf(-1, buf, sizeof(buf));
-    if (Cm19a)
-        return x10_write(buf + 1, sizeof(buf) - 1);
-    else
-        return x10_write(buf, sizeof(buf));
+    return write_rf(buf, sizeof(buf));
 }
 
 static const char DOMAINPOLICY[] = "<?xml version=\"1.0\"?>"
@@ -674,8 +626,9 @@ static const char DOMAINPOLICY[] = "<?xml version=\"1.0\"?>"
  */
 static int processcommandline_impl(int fd, char *aLine) {
     char *command, *arg1;
+    int openremote = or20client(fd);
     command_tokens_t tokens;
-    int house, unit, func, param;
+    int house, unit, func, param, txresult;
     unsigned char x10bytes8[8];
     size_t len;
     unsigned long rfaddr;
@@ -685,14 +638,15 @@ static int processcommandline_impl(int fd, char *aLine) {
     dbprintf("%lu:%s\n", (unsigned long)strlen(aLine), aLine);
     if (strcmp(aLine, "<POLICY-FILE-REQUEST/>") == 0) {
         announce_client_command(fd);
+        if (openremote)
+            return reject_command(fd, "unknown command");
         /* Yes, this sends the '\0' terminator which is required. */
         send_all(fd, DOMAINPOLICY, sizeof(DOMAINPOLICY));
         return 0;
     }
     if (tokenize_command(aLine, &tokens) < 0) {
         announce_client_command(fd);
-        sockprintf(fd, "Invalid command: too many arguments\n\r");
-        return -1;
+        return reject_command(fd, "too many arguments");
     }
 
     command = next_token(&tokens);
@@ -716,121 +670,108 @@ static int processcommandline_impl(int fd, char *aLine) {
         /* Only a complete non-diagnostic command makes a short session visible. */
         announce_client_command(fd);
         if (strcmp(command, "PL") == 0) {
-            if (or20client(fd))
-                statusprintf(fd, "ok\n\r");
+            /* Validate the whole line first; transmit nothing on any error. */
+            int extcommand = 0, subcmd = 0, data = 0;
+
             house = getdeviceaddr(&tokens, &unit);
             dbprintf("house %d unit %d\n", house, unit);
             if (house < 0)
-                return -1;
-            if (unit < 0) {
-                /* Unit code is 0 but house code != 0 */
-                func = getfunc(&tokens);
-                if (func < 0 || func == FUNC_EXTENDED_DIM)
-                    return -1;
-                if (func == FUNC_DIM || func == FUNC_BRIGHT) {
-                    param = getparam(&tokens);
-                    if (param == -1)
-                        param = 1;
-                    pl_tx_housefunc(fd, house, func, param);
-                } else
-                    pl_tx_housefunc(fd, house, func, 0);
-            } else {
-                func = getfunc(&tokens);
-                if (func < 0) {
-                    pl_tx_houseunit(fd, house, unit);
-                    return -1;
-                }
-                dbprintf("func %d\n", func);
-                if (func == FUNC_EXTENDED_DIM) {
-                    param = getparam(&tokens);
-                    if (param == -1)
-                        param = 1; /* default is 1 dim */
-                    pl_tx_extended_code_1(fd, house, unit, 3, 1, param);
-                } else if (func == FUNC_DIM || func == FUNC_BRIGHT) {
-                    param = getparam(&tokens);
-                    if (param == -1)
-                        param = 1;
-                    pl_tx_houseunit(fd, house, unit);
-                    pl_tx_housefunc(fd, house, func, param);
-                } else if (func == FUNC_EXTENDED_CODE_1) {
-                    int extcommand, subcmd, data;
-                    extcommand = getparam(&tokens);
-                    if (extcommand == -1)
-                        extcommand = 0;
-                    subcmd = getparam(&tokens);
-                    if (subcmd == -1)
-                        subcmd = 0;
-                    data = getparam(&tokens);
-                    if (data == -1)
-                        data = 0;
-                    pl_tx_extended_code_1(fd, house, unit, extcommand, subcmd, data);
-                } else {
-                    pl_tx_houseunit(fd, house, unit);
-                    pl_tx_housefunc(fd, house, func, 0);
-                }
-            }
-        } else if (strcmp(command, "RF") == 0) {
-            if (or20client(fd))
-                statusprintf(fd, "ok\n\r");
-            house = getdeviceaddr(&tokens, &unit);
-            dbprintf("house %d unit %d\n", house, unit);
-            if (house < 0)
-                return -1;
+                return reject_command(fd, "invalid address");
+            /* An address alone selects a unit for a later house function. */
+            if (unit >= 0 && no_more_tokens(&tokens))
+                return tx_result(fd, pl_tx_houseunit(house, unit));
             func = getfunc(&tokens);
             if (func < 0)
-                return -1;
-            rf_tx_houseunitfunc(fd, house, unit, func);
+                return reject_command(fd, "invalid function");
+            param = 0;
+            if (unit < 0) {
+                /* House-only command: no unit code */
+                if (func == FUNC_EXTENDED_DIM)
+                    return reject_command(fd, "invalid function");
+                if ((func == FUNC_DIM || func == FUNC_BRIGHT) &&
+                    getparam_optional(&tokens, &param, 1) < 0)
+                    return reject_command(fd, "invalid parameter");
+            } else if (func == FUNC_EXTENDED_DIM || func == FUNC_DIM || func == FUNC_BRIGHT) {
+                if (getparam_optional(&tokens, &param, 1) < 0)
+                    return reject_command(fd, "invalid parameter");
+            } else if (func == FUNC_EXTENDED_CODE_1) {
+                if (getparam_optional(&tokens, &extcommand, 0) < 0 ||
+                    getparam_optional(&tokens, &subcmd, 0) < 0 ||
+                    getparam_optional(&tokens, &data, 0) < 0)
+                    return reject_command(fd, "invalid parameter");
+            }
+            if (!no_more_tokens(&tokens))
+                return reject_command(fd, "unexpected argument");
+
+            if (unit < 0) {
+                txresult = pl_tx_housefunc(house, func, param);
+            } else if (func == FUNC_EXTENDED_DIM) {
+                txresult = pl_tx_extended_code_1(house, unit, 3, 1, param);
+            } else if (func == FUNC_EXTENDED_CODE_1) {
+                txresult = pl_tx_extended_code_1(house, unit, extcommand, subcmd, data);
+            } else {
+                txresult = pl_tx_houseunit(house, unit);
+                if (txresult >= 0)
+                    txresult = pl_tx_housefunc(house, func, param);
+            }
+            return tx_result(fd, txresult);
+        } else if (strcmp(command, "RF") == 0) {
+            house = getdeviceaddr(&tokens, &unit);
+            dbprintf("house %d unit %d\n", house, unit);
+            if (house < 0)
+                return reject_command(fd, "invalid address");
+            func = getfunc(&tokens);
+            if (func != FUNC_ON && func != FUNC_OFF && func != FUNC_DIM && func != FUNC_BRIGHT)
+                return reject_command(fd, "invalid function");
+            if ((func == FUNC_ON || func == FUNC_OFF) && unit < 0)
+                return reject_command(fd, "invalid address");
+            if (!no_more_tokens(&tokens))
+                return reject_command(fd, "unexpected argument");
+            return tx_result(fd, rf_tx_houseunitfunc(fd, house, unit, func));
         } else if (strcmp(command, "RFSEC") == 0) {
-            if (or20client(fd))
-                statusprintf(fd, "ok\n\r");
             rfaddr = 0;
             rf8bitaddr = getrfaddr(&tokens, &rfaddr);
             dbprintf("rfaddr 8bit: %d %X\n", rf8bitaddr, rfaddr);
             if (rf8bitaddr < 0)
-                return -1;
+                return reject_command(fd, "invalid address");
             func = getrffunc(&tokens, rf8bitaddr);
             dbprintf("rf func %X\n", func);
             if (func < 0)
-                return -1;
-            rfsec_tx(fd, rf8bitaddr, rfaddr, func);
+                return reject_command(fd, "invalid function");
+            if (!no_more_tokens(&tokens))
+                return reject_command(fd, "unexpected argument");
+            return tx_result(fd, rfsec_tx(fd, rf8bitaddr, rfaddr, func));
         } else if (strcmp(command, "RFCAM") == 0) {
-            if (or20client(fd))
-                statusprintf(fd, "ok\n\r");
             /* Unit number is ignored */
             house = getdeviceaddr(&tokens, &unit);
             if (house < 0)
-                return -1;
+                return reject_command(fd, "invalid address");
             arg1 = next_token(&tokens);
             if (arg1 == NULL || *arg1 == '\0')
-                return -1;
+                return reject_command(fd, "invalid function");
             dbprintf("rfcam house keyname %d %s\n", house, arg1);
 
             rfcamkey = findCamRemoteCommand(arg1);
-            if (rfcamkey > 0) {
-                house = x10housecoderf[house] << 4;
-                x10bytes8[0] = 0xeb;
-                x10bytes8[1] = 0x14;
-                x10bytes8[2] = (house + (rfcamkey - 0x2B)) & 0xFF;
-                x10bytes8[3] = rfcamkey;
-                x10bytes8[4] = house;
-                hexdump(x10bytes8, 5);
-                cm15a_decode_rf(-1, x10bytes8, 5);
-                if (Cm19a)
-                    x10_write(x10bytes8 + 1, 4);
-                else
-                    x10_write(x10bytes8, 5);
-            } else {
-                sockprintf(fd, "Invalid command %s\n\r", arg1);
-            }
+            if (rfcamkey <= 0)
+                return reject_command(fd, "invalid function");
+            if (!no_more_tokens(&tokens))
+                return reject_command(fd, "unexpected argument");
+            house = x10housecoderf[house] << 4;
+            x10bytes8[0] = 0xeb;
+            x10bytes8[1] = 0x14;
+            x10bytes8[2] = (house + (rfcamkey - 0x2B)) & 0xFF;
+            x10bytes8[3] = rfcamkey;
+            x10bytes8[4] = house;
+            hexdump(x10bytes8, 5);
+            return tx_result(fd, write_rf(x10bytes8, 5));
         } else if (strcmp(command, "PT") == 0) {
-            if (or20client(fd))
-                statusprintf(fd, "ok\n\r");
             len = gethexdata(&tokens, x10bytes8);
             if (len == 0 || len == (size_t)-1)
-                return -1;
+                return reject_command(fd, "invalid data");
+            if (!no_more_tokens(&tokens))
+                return reject_command(fd, "unexpected argument");
             hexdump(x10bytes8, len);
-            if (len > 0)
-                x10_write(x10bytes8, len);
+            return tx_result(fd, x10_write(x10bytes8, len));
         }
 #if 0
         /* Enable/disable the internal RFTOPL repeater */
@@ -855,27 +796,36 @@ static int processcommandline_impl(int fd, char *aLine) {
         }
 #endif
         else if (strcmp(command, "RFTOPL") == 0) {
-            if (or20client(fd))
-                statusprintf(fd, "ok\n\r");
-            RfToPl16 = gethousecodes(&tokens);
+            unsigned short codes = gethousecodes(&tokens);
+            if (openremote && !no_more_tokens(&tokens))
+                return reject_command(fd, "unexpected argument");
+            RfToPl16 = codes;
+            if (openremote)
+                return tx_result(fd, 0);
             sockprintf(fd, "RfToPl %04X\n\r", RfToPl16);
         } else if (strcmp(command, "RFTORF") == 0) {
-            if (or20client(fd))
-                statusprintf(fd, "ok\n\r");
             arg1 = next_token(&tokens);
             if (arg1) {
                 int value;
                 if (parse_decimal_int(arg1, 0, 65535, &value) < 0)
-                    return -1;
+                    return openremote ? reject_command(fd, "invalid parameter") : -1;
+                if (openremote && !no_more_tokens(&tokens))
+                    return reject_command(fd, "unexpected argument");
                 RfToRf16 = (unsigned short)value;
             }
+            if (openremote)
+                return tx_result(fd, 0);
             sockprintf(fd, "RfToRf %04X\n\r", RfToRf16);
         } else if (strcmp(command, "ST") == 0) {
             arg1 = next_token(&tokens);
             dbprintf("st arg1 %s\n", arg1 ? arg1 : "(none)");
-            if (arg1 && (strcmp(arg1, "0") == 0))
+            if (openremote && !no_more_tokens(&tokens))
+                return reject_command(fd, "unexpected argument");
+            if (arg1 && (strcmp(arg1, "0") == 0)) {
                 hua_sec_init();
-            else
+                if (openremote)
+                    return tx_result(fd, 0);
+            } else
                 hua_show(fd);
         } else if (strcmp(command, "INFO") == 0) { // New goodies, stuff in progress
             // Info about those connected
@@ -897,13 +847,15 @@ static int processcommandline_impl(int fd, char *aLine) {
             // translate the ASCII to Hex and send it to the CM15A
             command = next_token(&tokens);
             if (command == NULL)
-                return -1;
+                return openremote ? reject_command(fd, "invalid data") : -1;
             sockprintf(fd, "Hex %s\r\n\0", command);
             return 0;
         } else if (strcmp(command, "GETSTATUS") == 0) {
             house = getdeviceaddr(&tokens, &unit);
             if ((house >= 0) && (unit >= 0)) {
                 arg1 = next_token(&tokens);
+                if (openremote && !no_more_tokens(&tokens))
+                    return reject_command(fd, "unexpected argument");
                 if (arg1) {
                     if (strcmp(arg1, "XDIM") == 0) { /* getstatus a1 xdim */
                         statusprintf(fd, "%d\n\r", hua_getstatus_xdim(house, unit));
@@ -914,21 +866,23 @@ static int processcommandline_impl(int fd, char *aLine) {
                     statusprintf(fd, "%s\n\r", (hua_getstatus(house, unit) == '1') ? "on" : "off");
                 }
             } else
-                return -1;
+                return openremote ? reject_command(fd, "invalid address") : -1;
         } else if (strcmp(command, "GETSTATUSSEC") == 0) {
             rfaddr = 0;
             rf8bitaddr = getrfaddr(&tokens, &rfaddr);
             if (rf8bitaddr < 0)
-                return -1;
+                return openremote ? reject_command(fd, "invalid address") : -1;
+            if (openremote && !no_more_tokens(&tokens))
+                return reject_command(fd, "unexpected argument");
             statusprintf(fd, "%s\n\r", (hua_getstatus_sec(rf8bitaddr, rfaddr) == 1) ? "on" : "off");
         } else {
             dbprintf("Unknown command: %s\n", command);
-            return -1;
+            return openremote ? reject_command(fd, "unknown command") : -1;
         }
-        if (!no_more_tokens(&tokens)) {
-            sockprintf(fd, "Invalid command: unexpected argument\n\r");
-            return -1;
-        }
+        if (!no_more_tokens(&tokens))
+            return reject_command(fd, "unexpected argument");
+    } else if (openremote) {
+        return reject_command(fd, "empty command");
     }
     return 0;
 }
@@ -952,11 +906,15 @@ void cm15a_encode_state_init(cm15a_encode_state_t *state) {
     state->remainder[0] = '\0';
     state->remlen = 0;
     state->discarding = 0;
+    state->finished = 0;
 }
 
 void cm15a_encode_with_state(int fd, cm15a_encode_state_t *state, unsigned char *buf,
                              size_t buflen) {
     char *remptr;
+
+    if (state->finished)
+        return;
 
     dbprintf("buflen %lu\n", (unsigned long)buflen);
     hexdump(buf, buflen);
@@ -989,9 +947,14 @@ void cm15a_encode_with_state(int fd, cm15a_encode_state_t *state, unsigned char 
         if ((*remptr == '\n') || (*remptr == '\r') || (*remptr == '\0')) {
             *remptr = '\0';
             if (strlen(state->remainder)) {
+                int one_shot = or20client(fd);
                 processcommandline(fd, state->remainder);
-                if (or20client(fd))
-                    del_client(fd);
+                if (one_shot) {
+                    /* Drop pipelined commands while the first reply drains. */
+                    state->remlen = 0;
+                    state->finished = 1;
+                    return;
+                }
             }
             remptr = state->remainder;
         } else
